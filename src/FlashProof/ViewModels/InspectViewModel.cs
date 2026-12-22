@@ -22,14 +22,16 @@ public sealed class InspectViewModel : Screen
         this.device = device;
         report = device.Report ?? throw new ArgumentException("Inspect needs the drive's report.", nameof(device));
         Name = DeviceCard.DisplayName(device);
-        (Status, StatusAdvice) = Text.DeviceStatus(device.Status);
+        (Status, StatusAdvice) = Text.DeviceStatus(device.Status, device.TestFolders);
         Volumes = [.. report.Disk.Volumes.Select(v => new VolumeRow(v, () => Read(v)))];
         Events = EventRows(report.Events ?? []);
         BackCommand = new Command(main.ShowHome);
-        TestCommand = new Command(() => main.ShowConfirm(device, () => main.ShowInspect(device)));
+        TestCommand = new Command(() => main.ShowConfirm(device, () => main.ReturnTo(this)));
         StopCommand = new Command(main.Coordinator.Stop);
+        KeepWaitingCommand = new Command(main.Coordinator.KeepWaiting);
         CopyCommand = new Command(async () => await CopyAsync());
         SaveCommand = new Command(async () => await SaveAsync());
+        Update();
     }
 
     public Command CopyCommand { get; }
@@ -49,10 +51,18 @@ public sealed class InspectViewModel : Screen
 
     public string ReportText() => Report.BuildInspect(Name, device, readBacks, includeSerials, main.Clock.GetUtcNow());
 
+    // Both catch everything: these run on their own from a click, so an exception that escapes ends the app.
     async Task CopyAsync()
     {
-        await main.Files.CopyAsync(ReportText());
-        ExportMessage = Text.Copied;
+        try
+        {
+            await main.Files.CopyAsync(ReportText());
+            ExportMessage = Text.Copied;
+        }
+        catch (Exception)
+        {
+            ExportMessage = Text.CopyFailed;
+        }
     }
 
     async Task SaveAsync()
@@ -62,7 +72,7 @@ public sealed class InspectViewModel : Screen
             if (await main.Files.SaveAsync(Text.InspectReportFileName, ReportText()) is { } saved)
                 ExportMessage = Text.Saved(saved);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
             ExportMessage = Text.SaveFailed(ex.Message);
         }
@@ -82,6 +92,7 @@ public sealed class InspectViewModel : Screen
     public Command BackCommand { get; }
     public Command TestCommand { get; }
     public Command StopCommand { get; }
+    public Command KeepWaitingCommand { get; }
 
     /// <summary>"No problems found in these checks" (never a health pass), or what was found.</summary>
     public bool NoProblemsFound => NoProblems(report, ReadResults);
@@ -92,7 +103,7 @@ public sealed class InspectViewModel : Screen
 
     /// <param name="files">The read-back of each volume that was read.</param>
     public static bool NoProblems(InspectReport report, IReadOnlyList<FileReadResult> files) =>
-        report.NoProblemsFound && !files.Any(f => f.Unreadable.Count > 0);
+        report.NoProblemsFound && !files.Any(f => f.Unreadable.Count > 0 || f.DriveLost);
 
     /// <param name="files">The read-back of each volume that was read.</param>
     public static IReadOnlyList<string> ProblemLines(InspectReport report, IReadOnlyList<FileReadResult> files)
@@ -101,6 +112,8 @@ public sealed class InspectViewModel : Screen
             ? Text.RecentDiskErrorsUncertain : Text.Problem(p)).ToList();
         if (files.Any(f => f.Unreadable.Count > 0) && !report.Problems.Contains(InspectProblem.UnreadableFiles))
             problems.Add(Text.Problem(InspectProblem.UnreadableFiles));
+        if (files.Any(f => f.DriveLost) && !report.Problems.Contains(InspectProblem.DriveLost))
+            problems.Add(Text.Problem(InspectProblem.DriveLost));
         if (!report.Disk.MediaPresent)
             problems.Add(Text.NoMedia);
         if (report.Events is null)
@@ -112,15 +125,41 @@ public sealed class InspectViewModel : Screen
     static bool OnlyUncertainErrors(IReadOnlyList<DiskEvent>? events) =>
         events?.Where(e => e.IsError).All(e => e.Match != DiskEventMatch.ThisPlugIn) == true;
 
+    /// <summary>
+    /// Something is wrong with the drive itself (not just an empty reader or an unreadable event log), so writing to it
+    /// may cost the user their files: they're told to copy those first, and the Full test isn't the main button.
+    /// </summary>
+    public bool ShowCopyFirstAdvice => IsReady && (report.Problems.Count > 0 || readBacks.Any(r => r.Files.Unreadable.Count > 0 || r.Files.DriveLost));
+
     /// <summary>Design §2: a drive that holds files should be emptied first, or its capacity won't be checked.</summary>
-    public bool ShowHoldsFilesAdvice => CanTest && Eligibility.TestVolume(report.Disk) is { } v
+    public bool ShowHoldsFilesAdvice => IsReady && !ShowCopyFirstAdvice && Eligibility.TestVolume(report.Disk) is { } v
         && (double)new FullTestOptions().PlannedBytes(v.FreeBytes) / report.Disk.Size < VerdictEngine.CapacityCoverage;
 
-    public bool CanTest => device.Status is null && device.Identity is not null && main.Coordinator.State == CoordinatorState.Idle;
+    bool IsReady => device.Status is null && device.Identity is not null;
 
+    /// <summary>The drive left during a read: what the scan said about it no longer holds, and the user is sent back to the list.</summary>
+    bool DriveLost => readBacks.Any(r => r.Files.DriveLost);
+
+    public bool ShowStatus => !DriveLost;
+
+    public bool CanTest => IsReady && !DriveLost && main.Coordinator.State == CoordinatorState.Idle;
+
+    /// <summary>A read-back runs. The ways off this screen are hidden meanwhile: Stop and the watchdog's notices are only here.</summary>
     public bool IsReading => reading is not null;
 
-    public bool CanRead => MediaPresent && main.Coordinator.State == CoordinatorState.Idle;
+    public bool IsSlow => IsReading && main.Coordinator.Responsiveness == Responsiveness.Slow;
+
+    public bool IsNotResponding => IsReading && main.Coordinator.Responsiveness == Responsiveness.NotResponding;
+
+    public bool IsStopping => IsReading && main.Coordinator.State == CoordinatorState.Stopping && !IsStuck;
+
+    public bool IsStuck => IsReading && main.Coordinator.Stuck;
+
+    public string StuckText => Text.StuckReading(Name);
+
+    public bool CanStop => IsReading && main.Coordinator.State == CoordinatorState.ReadingFiles && !IsNotResponding;
+
+    public bool CanRead => MediaPresent && !DriveLost && main.Coordinator.State == CoordinatorState.Idle;
 
     public double ReadFraction => main.Coordinator.Progress is { Phase: WorkPhase.ReadFiles, Total: > 0 } p ? (double)p.Done / p.Total : 0;
 
@@ -132,6 +171,8 @@ public sealed class InspectViewModel : Screen
 
     void Read(VolumeInfo volume)
     {
+        if (!CanRead)
+            return;
         reading = Volumes.First(v => v.Volume == volume);
         (files, readMessage) = (null, null);
         main.Coordinator.ReadFiles(report.Disk.Device.InstanceId, volume.GuidPath);
@@ -148,8 +189,8 @@ public sealed class InspectViewModel : Screen
                 readBacks.Add((reading.Volume, files));
             }
             readMessage = files is not null ? $"{reading.Title}: {Text.FilesResult(files)}"
-                : main.Coordinator.Error is { Code: WorkerErrors.Cancelled } ? Text.ReadStopped
-                : main.Coordinator.Error?.Text;
+                : main.Coordinator.Error is { Code: not WorkerErrors.Cancelled } error ? error.Text
+                : Text.ReadStopped; // no error at all: the worker had to be killed
             reading = null;
         }
         foreach (var row in Volumes)
@@ -159,7 +200,7 @@ public sealed class InspectViewModel : Screen
 
     public sealed class VolumeRow(VolumeInfo volume, Action read) : ViewModel
     {
-        bool canRead = volume.FileSystem.Length > 0;
+        bool canRead;
 
         public VolumeInfo Volume { get; } = volume;
         public string Title { get; } = Text.Volume(volume);

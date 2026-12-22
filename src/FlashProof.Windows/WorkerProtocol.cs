@@ -126,7 +126,9 @@ public enum WorkPhase
 /// <param name="Status">Null for Ready; otherwise the verdict without a test.</param>
 /// <param name="Report">Null if the disk failed or didn't answer in time; then the status is Detected but not working.</param>
 /// <param name="Identity">For a Ready disk, its test volume's identity as read now: what the user confirms, and what <see cref="StartSpec.ConfirmedIdentity"/> sends back (design §5.2).</param>
-public sealed record ScannedDevice(DiskCandidate Device, VerdictResult? Status, InspectReport? Report, VolumeIdentity? Identity, string? Failure);
+/// <param name="TestFolders">The folders of earlier tests at the root of its test volume, such as "FlashProof-20261112-140512-9f3a"; null or empty if there are none.</param>
+public sealed record ScannedDevice(DiskCandidate Device, VerdictResult? Status, InspectReport? Report, VolumeIdentity? Identity, string? Failure,
+    IReadOnlyList<string>? TestFolders = null);
 
 /// <summary>The codes of <see cref="ErrorMessage"/>.</summary>
 public static class WorkerErrors

@@ -17,6 +17,9 @@ public enum InspectProblem
 
     /// <summary>The optional read-back found files or folders that couldn't be read.</summary>
     UnreadableFiles,
+
+    /// <summary>The drive disappeared during the optional read-back.</summary>
+    DriveLost,
 }
 
 /// <summary>A file or folder the read-back couldn't read.</summary>
@@ -26,7 +29,8 @@ public sealed record UnreadableFile(string Path, bool IsFolder, int Error);
 
 /// <summary>The result of reading back every existing file.</summary>
 /// <param name="Skipped">Files and folders Windows wouldn't open for this user: access denied, or in use. Not a fault in the drive.</param>
-public sealed record FileReadResult(int FilesRead, long BytesRead, int Skipped, IReadOnlyList<UnreadableFile> Unreadable);
+/// <param name="DriveLost">The drive went away, so reading stopped; the rest is what was read before that.</param>
+public sealed record FileReadResult(int FilesRead, long BytesRead, int Skipped, IReadOnlyList<UnreadableFile> Unreadable, bool DriveLost = false);
 
 /// <summary>The result of Inspect for one drive (design §6.3). Inspect only reads.</summary>
 /// <param name="Status">Whether the drive can be full-tested: null for Ready, otherwise the verdict it gets without a test (<see cref="Eligibility.Check"/>).</param>
@@ -69,6 +73,8 @@ public static class Inspection
             problems.Add(InspectProblem.RecentDiskErrors);
         if (files?.Unreadable.Count > 0)
             problems.Add(InspectProblem.UnreadableFiles);
+        if (files?.DriveLost == true)
+            problems.Add(InspectProblem.DriveLost);
         return new InspectReport(disk, status, events, problems, files);
     }
 
@@ -83,10 +89,38 @@ public static class Inspection
     /// </summary>
     /// <param name="volumeGuidPath">A volume of the inspected disk, <c>\\?\Volume{GUID}\</c>.</param>
     /// <param name="progress">Called with the bytes read so far.</param>
-    public static async Task<FileReadResult> ReadAllFilesAsync(string volumeGuidPath, Action<long>? progress, CancellationToken ct)
+    public static Task<FileReadResult> ReadAllFilesAsync(string volumeGuidPath, Action<long>? progress, CancellationToken ct)
     {
         if (!WindowsTestVolume.IsVolumeGuidPath(volumeGuidPath))
             throw new ArgumentException(@"Expected a volume GUID path: \\?\Volume{GUID}\", nameof(volumeGuidPath));
+        return ReadAllFilesAsync(volumeGuidPath, () => IsGone(volumeGuidPath), progress, ct);
+    }
+
+    /// <summary>
+    /// Whether the drive went away. It asks the volume's device, not its file system: a damaged file system still has a
+    /// device that answers. A failed file can't tell by its own error, since on a drive that is gone it's just "not found".
+    /// </summary>
+    static bool IsGone(string volumeGuidPath)
+    {
+        try
+        {
+            using var volume = Io.Open(volumeGuidPath[..^1], Native.NoAccess, Native.ShareAll, Native.OpenExisting, 0);
+            return SaysRemoved(Io.ControlError(volume, Native.IoctlStorageCheckVerify2, outputSize: 4));
+        }
+        catch (StorageIoException)
+        {
+            return true;
+        }
+    }
+
+    internal static bool IsLost(int error, Func<bool> isGone) => SaysRemoved(error) || isGone();
+
+    /// <summary>A time-out doesn't say so: a drive with one slow spot is still there, and its other files can be read.</summary>
+    static bool SaysRemoved(int error) => error is not (Native.ErrorSemTimeout or Native.ErrorTimeout) && Win32Errors.KindOf(error) == IoErrorKind.DeviceRemoved;
+
+    /// <param name="isGone">Asked after each error: a drive that went away ends the read, and the error isn't the file's.</param>
+    internal static async Task<FileReadResult> ReadAllFilesAsync(string volumeGuidPath, Func<bool> isGone, Action<long>? progress, CancellationToken ct)
+    {
         var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
         var unreadable = new List<UnreadableFile>();
         var folders = new Stack<string>([volumeGuidPath]);
@@ -103,7 +137,10 @@ public static class Inspection
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Count(folder, isFolder: true, Win32Errors.CodeOf(ex.HResult));
+                int code = Win32Errors.CodeOf(ex.HResult);
+                if (IsLost(code, isGone))
+                    return Result(driveLost: true);
+                Count(folder, isFolder: true, code);
                 continue;
             }
             foreach (var entry in entries)
@@ -115,6 +152,8 @@ public static class Inspection
                     continue;
                 }
                 var (read, error) = await ReadFileAsync(entry.FullName, buffer, n => progress?.Invoke(bytes + n), ct);
+                if (error != 0 && IsLost(error, isGone))
+                    return Result(driveLost: true);
                 bytes += read;
                 if (error == 0)
                     files++;
@@ -122,11 +161,13 @@ public static class Inspection
                     Count(entry.FullName, isFolder: false, error);
             }
         }
-        return new FileReadResult(files, bytes, skipped, unreadable);
+        return Result(driveLost: false);
+
+        FileReadResult Result(bool driveLost) => new(files, bytes, skipped, unreadable, driveLost);
 
         void Count(string path, bool isFolder, int error)
         {
-            if (error is Native.ErrorAccessDenied or Native.ErrorSharingViolation)
+            if (Win32Errors.KindOf(error) == IoErrorKind.AccessBlocked)
                 skipped++;
             else
                 unreadable.Add(new UnreadableFile(path[volumeGuidPath.Length..].TrimEnd('\\'), isFolder, error));

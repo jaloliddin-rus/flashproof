@@ -27,6 +27,13 @@ internal static class Win32Errors
         1110 => IoErrorKind.DeviceRemoved,     // ERROR_MEDIA_CHANGED: The media in the drive may have changed.
         1006 => IoErrorKind.DeviceRemoved,     // ERROR_FILE_INVALID: The volume for a file has been externally altered so that the opened file is no longer valid.
         34 => IoErrorKind.DeviceRemoved,       // ERROR_WRONG_DISK: The wrong diskette is in the drive. (The file system dropped the volume, as with 1006; seen on a FAT32 stick, 13 Nov 2026.)
+        121 => IoErrorKind.DeviceRemoved,      // ERROR_SEM_TIMEOUT: The semaphore timeout period has expired. (The drive didn't answer in time: a connection problem, design §3.)
+        1460 => IoErrorKind.DeviceRemoved,     // ERROR_TIMEOUT: This operation returned because the timeout period expired.
+        5 => IoErrorKind.AccessBlocked,        // ERROR_ACCESS_DENIED: Access is denied.
+        32 => IoErrorKind.AccessBlocked,       // ERROR_SHARING_VIOLATION: The process cannot access the file because it is being used by another process.
+        225 => IoErrorKind.AccessBlocked,      // ERROR_VIRUS_INFECTED: the file contains a virus or potentially unwanted software.
+        226 => IoErrorKind.AccessBlocked,      // ERROR_VIRUS_DELETED: the same, and it was removed.
+        33 => IoErrorKind.AccessBlocked,       // ERROR_LOCK_VIOLATION: The process cannot access the file because another process has locked a portion of the file.
         _ => IoErrorKind.Other,
     };
 

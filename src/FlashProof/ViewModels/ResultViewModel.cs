@@ -66,7 +66,8 @@ public sealed class ResultViewModel : Screen
     public string? Usb2Note => Text.Usb2Note(Speed);
     public string Took => outcome.Result is { } r ? Text.TookTime(r) : "";
     public string? Replugged => Evidence.Replugged ? Text.Replugged : null;
-    public string? FilesKept => outcome.Result is { } r ? Text.FilesKeptOrNull(r) : null;
+    public string? FilesKept => outcome.Result is { } r ? Text.FilesKeptOrNull(r)
+        : outcome.UnfinishedSession is { } session ? Text.FilesMayRemain(session) : null;
     public IReadOnlyList<SpeedSlice> WriteSlices => Speed.WriteSlices;
     public IReadOnlyList<SpeedSlice> ReadSlices => Speed.ReadSlices;
     public long ChartBytes => Evidence.PlannedBytes;
@@ -92,10 +93,18 @@ public sealed class ResultViewModel : Screen
         Raise(string.Empty);
     }
 
+    // Both catch everything: these run on their own from a click, so an exception that escapes ends the app.
     async Task CopyAsync()
     {
-        await main.Files.CopyAsync(ReportText());
-        ExportMessage = Text.Copied;
+        try
+        {
+            await main.Files.CopyAsync(ReportText());
+            ExportMessage = Text.Copied;
+        }
+        catch (Exception)
+        {
+            ExportMessage = Text.CopyFailed;
+        }
     }
 
     async Task SaveAsync()
@@ -105,7 +114,7 @@ public sealed class ResultViewModel : Screen
             if (await main.Files.SaveAsync(Text.ReportFileName, ReportText()) is { } saved)
                 ExportMessage = Text.Saved(saved);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
             ExportMessage = Text.SaveFailed(ex.Message);
         }

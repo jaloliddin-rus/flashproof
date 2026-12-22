@@ -120,6 +120,33 @@ public class HardwareTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    /// The full test compares the user's files before and after (design §6.2): each file it lists is described with the
+    /// same size, the same way twice, and has blocks it can read.
+    /// </summary>
+    [HardwareFact]
+    public async Task Existing_files_can_be_compared()
+    {
+        const int Block = 4096;
+        foreach (string configured in TestVolumes.Configured)
+        {
+            using var volume = TestVolumes.Open(configured);
+            var files = volume.ExistingFiles().Where(f => f.Size >= Block).Take(64).ToList();
+            var buffer = TestVolumes.AlignedBuffer(Block);
+
+            foreach (var listed in files)
+            {
+                var now = volume.Describe(listed.Path);
+                using var file = volume.OpenFile(listed.Path);
+
+                Assert.Equal(listed.Size, now?.Size);
+                Assert.Equal(now, volume.Describe(listed.Path));
+                Assert.Equal(Block, await file.ReadAsync(0, buffer, CancellationToken.None));
+            }
+            output.WriteLine($"{configured}: {files.Count} files compared");
+        }
+    }
+
     /// <summary>The extents of existing files, read through the raw volume, give the same bytes as the files themselves.</summary>
     [HardwareFact]
     public async Task Extents_point_at_the_files_data()

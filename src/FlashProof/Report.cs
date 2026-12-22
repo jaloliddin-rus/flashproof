@@ -40,7 +40,15 @@ public static class Report
         if (v.InterruptReason == InterruptReason.UserUnplugged && evidence.DeviceRemoved)
             Line("", Text.ReportUserUnplugged);
         if (result is null)
+        {
+            if (outcome.UnfinishedSession is { } session)
+            {
+                Line(Text.ReportFiles, Text.FilesMayRemain(session));
+                Line(Text.ReportSession, session);
+            }
+            Line(Text.ReportApp, AppVersion);
             return text.ToString();
+        }
         Line(Text.StorageLabel, Text.StorageResult(v, evidence));
         Line(Text.CapacityLabel, Text.CapacityResult(v, evidence));
         text.AppendLine();
@@ -93,10 +101,13 @@ public static class Report
         }
         if (disk.MediaPresent)
             Line(Text.ReportSize, Text.BothUnits(disk.Size));
-        var (status, advice) = Text.DeviceStatus(report.Status);
-        Line(Text.ReportStatus, status);
-        if (advice.Length > 0)
-            Line("", advice);
+        if (!readBacks.Any(r => r.Files.DriveLost)) // then what the scan said about it is no longer true
+        {
+            var (status, advice) = Text.DeviceStatus(report.Status, device.TestFolders);
+            Line(Text.ReportStatus, status);
+            if (advice.Length > 0)
+                Line("", advice);
+        }
         text.AppendLine();
 
         var files = readBacks.Select(r => r.Files).ToList();

@@ -28,6 +28,7 @@ public sealed class ConfirmViewModel : Screen
         Scope = Text.Scope(planned, disk.Size);
         var (fastest, slowest) = TimeEstimate.Expected(planned);
         TimeRange = Text.TimeRange(fastest, slowest);
+        EarlierTestFiles = Text.EarlierTestFiles(device.TestFolders);
         BackCommand = new Command(back);
         StartCommand = new Command(Start);
     }
@@ -36,6 +37,7 @@ public sealed class ConfirmViewModel : Screen
     public string WhatIsWritten { get; }
     public string Scope { get; }
     public string TimeRange { get; }
+    public string? EarlierTestFiles { get; }
     public Command BackCommand { get; }
     public Command StartCommand { get; }
 

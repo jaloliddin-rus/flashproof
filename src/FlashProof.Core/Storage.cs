@@ -55,7 +55,19 @@ public interface ITestVolume
 
     /// <summary>Deletes an empty folder.</summary>
     void DeleteFolder(string path);
+
+    /// <summary>
+    /// The files on the volume, listed as they're asked for. Leaves out links and Windows' own files and folders, which
+    /// change by themselves. A listing's times can be out of date; <see cref="Describe"/>'s aren't.
+    /// </summary>
+    IEnumerable<ExistingFile> ExistingFiles();
+
+    /// <summary>A file as it is now, or null if it's gone.</summary>
+    ExistingFile? Describe(string path);
 }
+
+/// <summary>A file on the volume that isn't the test's own. <see cref="Path"/> is relative to the volume root.</summary>
+public sealed record ExistingFile(string Path, long Size, DateTime LastWriteUtc);
 
 /// <summary>An open test file. Offsets and lengths are whole sectors.</summary>
 public interface ITestFile : IDisposable
@@ -79,7 +91,12 @@ public enum IoErrorKind
     DiskFull,
     WriteProtected,
     FileSystemCorrupt,
+
+    /// <summary>The drive is gone, or didn't answer in time; the worker then looks whether it stayed plugged in.</summary>
     DeviceRemoved,
+
+    /// <summary>Windows or another program on this PC refused the access: not a fault in the drive.</summary>
+    AccessBlocked,
 }
 
 /// <summary>An I/O failure, with the platform's own error code (a Win32 code on Windows).</summary>

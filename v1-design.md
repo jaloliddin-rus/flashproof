@@ -4,7 +4,7 @@
 
 **Decisions already made:**
 - C# / .NET 10 with an Avalonia UI.
-- Licensed GPL-3.0, so code can be ported from f3.
+- Licensed GPL-3.0. A short exception for Avalonia and SkiaSharp is planned before v1.0, once an adviser has read it (decided 22 December 2026).
 - Windows first; macOS and Linux later.
 - v1 is Inspect + Full test; the quick fake check comes in v1.1 (decided 12 November 2026).
 
@@ -40,7 +40,7 @@ FlashProof is a free Windows app that tells ordinary people whether a USB flash 
 
 **Default flows:**
 - **New drive or card:** Inspect → Full test. A new drive is empty, so the capacity gets checked too.
-- **Drive that holds files:** Inspect. The app then advises copying the files off before the Full test, because writing to a fake can damage them, and because only an empty drive gets its capacity checked.
+- **Drive that holds files:** Inspect. The app then advises copying the files off before the Full test (Inspect says so when they fill more than about 5% of the drive; the confirmation screen always warns), because writing to a fake can damage them, and because only an empty drive gets its capacity checked.
 
 ## 3. Verdicts
 
@@ -50,16 +50,16 @@ The verdict engine follows fixed rules; no AI. A full test always reports **two 
 |---|---|---|
 | **Passed: capacity confirmed** | All planned records written and verified OK, no I/O errors, and test coverage ≥ 95% of the **disk** (not just the volume) | "The drive worked correctly today and its full capacity is real. Keep backups." |
 | **Passed: capacity not checked** | Same, but coverage < 95% | "The X GB tested worked correctly today. Only Y% of the drive was tested, so its real capacity wasn't checked. To check it, copy your files off, delete them, and test again." |
-| **Fake capacity** | MISPLACED records with a consistent wrap size (§6.1), or BLANK/STALE records from a clear boundary onward | "Only about X GB of the claimed Y GB actually stores data. Return it if you can. Don't trust a smaller partition as a fix." |
+| **Fake capacity** | MISPLACED records with a consistent wrap size (§6.1), or BLANK/STALE records from a clear boundary onward | "Only about X GB of the claimed Y GB actually stores data. Files on it may be damaged or missing, so use your backup, and don't replace it with copies from this drive. No backup? Copy off what you need and check that the copies open. Then return it if you can. Don't trust a smaller partition as a fix." |
 | **Not storing data** | BLANK/STALE records from (near) the start of the test | "This drive isn't saving what's written to it. Copy off anything important and stop using it." |
-| **Data errors** | BIT_ERRORS, GARBAGE, unreadable sectors, file-system errors during the fill, or MISPLACED records with no consistent pattern | "This drive is losing or mixing up data. Copy off anything important and stop using it." |
-| **Connection problem suspected** | Retried-I/O events (153) or timeouts, or the device disappeared and the user says they didn't unplug it | "Try another USB port or card reader, then test again." |
+| **Data errors** | BIT_ERRORS, GARBAGE, unreadable sectors, file-system errors during the fill, MISPLACED records with no consistent pattern, existing files that the test changed (§6.2 step 8), or an existing file the drive can't read before the test (§6.2 step 2) | "This drive is losing or mixing up data. Copy off anything important and stop using it." |
+| **Connection problem suspected** | Retried-I/O events (153) during a test that would otherwise pass, timeouts (errors 121 and 1460), or the device disappeared and the user says they didn't unplug it. Only if no wrong data was found: that is proof, whatever happened to the connection afterwards | "Try another USB port or card reader, then test again." |
 | **Write protected** | The device refuses writes (ERROR_WRITE_PROTECT, or IOCTL_DISK_IS_WRITABLE says no) and no Windows policy explains it | "Check the lock switch on SD cards and adapters. If it's unlocked and still protected, the card has probably locked itself after failing. Copy off your files." |
 | **Writing blocked by Windows** | A policy blocks writes: StorageDevicePolicies\WriteProtect, removable-storage Group Policy, or BitLocker "deny write access" | "Windows on this PC is set to block writing to removable drives. This isn't a fault in the drive." |
 | **No card in reader** | Reader present, but no media | "Insert or reseat the card." Never "failed". |
-| **Detected but not working** | USB device has a problem code (for example 43), or USB storage never produced a disk | "Windows sees something plugged in, but it isn't working. Try another port. If it still fails, it's probably dead. Unplug it: a drive in this state can stop some PCs from starting up." (Learned from the Lexar.) |
-| **Can't test** | No file system or RAW; BitLocker-locked; less than 256 MiB free; or a device type v1 doesn't support (§5.1) | States the specific reason and what to do (unlock, copy files off, and so on). |
-| **Interrupted** | Cancelled, unplugged (user confirms), the drive or card changed, the PC slept, or the app crashed | "No result. Don't rely on this run." Keep the evidence and offer Inspect. |
+| **Detected but not working** | USB storage, or a USB device Windows couldn't identify, has a problem code (for example 43), or USB storage produced no disk within 10 s of being plugged in. Other USB devices (a webcam without a driver) aren't listed. Code 47 is shown as "Ejected" and code 22 as turned off in Windows: neither is a fault | "Windows sees something plugged in, but it isn't working. Try another port. If it still fails, it's probably dead. Unplug it: a drive in this state can stop some PCs from starting up." (Learned from the Lexar.) |
+| **Can't test** | No file system or RAW (error 1005 only); Windows couldn't read the drive just now (any other error); BitLocker-locked; less than 256 MiB free; Windows or another program blocked the test (errors 5, 32, 33, 225, 226, with no wrong data found); or a device type v1 doesn't support (§5.1) | States the specific reason and what to do (unlock, copy files off, and so on). Formatting is never the first advice: files come first. |
+| **Interrupted** | Cancelled, unplugged (user confirms), the drive or card changed, the PC slept, the test's record couldn't be saved on the PC, or the app crashed | "No result. Don't rely on this run." Keep the evidence and offer Inspect. |
 
 **If the device disappears mid-test,** the app asks "Did you unplug it?" Yes → Interrupted. No → Connection problem suspected.
 - **Only if it really left** (added 13 Nov 2026, after an ADATA FAT32 stick on this PC): Windows can drop a drive's volume while the drive stays plugged in (a retried I/O, then error 1006 on the test file). The worker then reads the device list for about 3 s; if the drive is still there with the same plug-in time, the app doesn't ask, and the verdict is Connection problem suspected.
@@ -102,7 +102,7 @@ Every result screen also shows:
 ## 5. Safety rules
 
 ### 5.1 Which devices are shown, and which can be written
-The device list shows every USB, SD and MMC disk, plus USB devices with a problem code. Each one gets a status: **Ready**, **No card**, **Not working**, **Not supported (reason)** or **Can't test (reason)**.
+The device list shows every USB, SD and MMC disk, plus USB storage and unidentified USB devices with a problem code (§3). Each one gets a status: **Ready**, **No card**, **Not working**, **Ejected**, **Not supported (reason)** or **Can't test (reason)**. The scan waits up to 10 s for USB storage that was just plugged in, and tries a drive that can't be read once more after 500 ms.
 
 A device is **Ready** (writable) only if **all** of these hold:
 1. **Bus type is USB, SD or MMC.** Read through `IOCTL_STORAGE_QUERY_PROPERTY` (StorageDeviceProperty) on `\\.\PhysicalDriveN` opened with zero access, which works without admin; this was tested on your PC.
@@ -139,9 +139,10 @@ There is no "show all disks and force it" override.
 - **Needs hardware testing:** whether card readers actually increase the media-change count when a card is swapped (§8).
 
 ### 5.3 Protecting data
-- **Before the full test,** a confirmation screen names the device ("SanDisk 3.2Gen1, 61.5 GB, E: Ventoy") and states what will be written and how much of the drive it covers. The user must confirm their files are backed up. The screen explains that writing to a fake drive can damage existing files.
+- **Before the full test,** a confirmation screen names the device ("SanDisk 3.2Gen1, 61.5 GB, E: Ventoy") and states what will be written and how much of the drive it covers. The user must confirm their files are backed up. The screen explains that writing to a fake or failing drive can damage existing files, that deleted files can't be recovered after the test, and that the test files stay on the drive if the test stops or finds a problem. When Inspect found problems with the drive, it says to copy the files off first, and the Full test isn't the main button.
 - **Session folder:** the full test writes only inside `FlashProof-<session>\`. It deletes only the files its journal lists, never by wildcard.
 - **Cleanup:** after a pass, the test files are deleted. After a failure or interruption, they're kept as evidence.
+  - **The user is always told** (added 22 Dec 2026): on the result screen, also when the worker had to be killed; in the questions before stopping and closing; and at the next scan, which looks for folders named like a session (`FlashProof-20261112-140512-9f3a`) at the root of the test volume. A button that deletes them is a later feature.
   - The "keep for a later re-check" box was removed from the confirmation screen on 13 Nov 2026, after the first usability session: the tester ticked it, taking it for a required step, and the pass left 61.4 GB of test files on the drive. v1 has no re-check, so kept files only fill the drive. The engine and protocol keep the option (`KeepTestFiles`) for the retention re-checks listed under later features.
 - **Never automatic:** formatting, chkdsk repair, resuming writes, or deleting anything uncertain.
 
@@ -156,6 +157,7 @@ There is no "show all disks and force it" override.
   2. After 10 s, kill the worker asynchronously.
   3. If it hasn't exited after 30 s, show: "The drive *SanDisk 3.2Gen1* is stuck. Unplug it; pending writes may be lost."
   - Unplugging is presented as recovery, never as crash prevention.
+- **"Read every file" on Inspect** has the same notices, Keep waiting and Stop. The user can't leave the screen while it runs, so it never runs unseen.
 - **Worker self-exit:** the worker exits on its own if its stdin closes, which happens when the app dies.
 - **Power:** keep the PC awake with `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`. The worker watches for suspend and resume. A suspend marks the session Interrupted, and errors in the seconds around a resume aren't counted against the drive.
 - **During a test:** no polling of other devices or other slots of a multi-slot reader.
@@ -202,6 +204,8 @@ Read errors are recorded separately, with their offset and Win32 error code.
    - Show the scope: "Will test 52.4 GB, which is 85% of the drive. The capacity check needs about 95%: copy files off to include it." Also show a time range.
    - Confirm.
 2. **Journal.** Create the host-side journal at `%LOCALAPPDATA%\FlashProof\sessions\<id>\journal.json`, containing the seed, generator version, identity, plan, file extents and checkpoints.
+   - A save that fails (another program has the file open, the PC's disk is full) is tried again for 3 s. If it still fails during the test, the test ends as Interrupted. A failed last save never loses the result.
+   - **Existing files** (added 22 Dec 2026): before writing, up to 512 blocks of 4 KiB are read from the files already on the drive, spread evenly over them (the first 20,000 files). They're kept in memory only, never in the journal. If the drive can't read one (any read error but a blocked file or a damaged folder entry), the test ends as **Data errors** before anything is written: the drive already loses what it holds.
 3. **Write.**
    - Files are 1 GiB each, which fits FAT32's 4 GiB limit, and are created through the volume GUID path.
    - Opened with `FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OVERLAPPED`.
@@ -218,6 +222,9 @@ Read errors are recorded separately, with their offset and Win32 error code.
 6. **Flush.** `FlushFileBuffers` on each file, with errors checked. This is not proof that the data reached the flash.
 7. **Optional "Unplug and replug before verifying."** Off by default. It gives stronger proof that the read-back isn't coming from the drive's own buffer. Verification then continues read-only under the rules in §5.2.
 8. **Verify.** Read back everything unbuffered and classify every record. Speed is recorded per 256 MiB slice.
+   - If every record is right, the blocks of the existing files are read again. A changed block is **Data errors**: on a nearly full wraparound fake, the test data can be stored correctly only by overwriting the user's files. A file that is gone, in use, or has another size or time is left out: the user or Windows changed it. A block that can't be read any more counts as changed only if the drive is still there afterwards.
+   - After a pass, the worker counts the event 153s Windows logged for this disk during the test (§3).
+   - **Known limits:** very small damage can be missed; so can files whose folder the drive destroyed, because they look deleted, and everything after the first 20,000 files. A folder that can't be read before the test is skipped without a word.
 9. **Verdicts and report** (both results), then cleanup as described in §5.3.
 
 **Sector sizes:** on drives with 4096-byte sectors, the 512-byte records still work, but every read and write must cover whole sectors. NO_BUFFERING constrains offsets, lengths and buffer alignment, not the file size.
@@ -225,14 +232,16 @@ Read errors are recorded separately, with their offset and Win32 error code.
 ### 6.3 Inspect
 - **Identity and capacity:** device identity, then capacity in GB and GiB, partition layout and file system, and a check that each volume lies within the disk.
 - **Media state:** media presence, then write protection, distinguishing device protection from Windows policy.
-- **Recent disk errors:** Windows disk events from the last 24 h (System log: disk 7, 11 and 153, plus storport 129 for UAS drives), matched to the disk, with a caveat that disk numbers change.
+- **Recent disk errors:** Windows disk events from the last 24 h (System log: disk 7, 11, 51, 153 and 154, plus storport 129 for UAS drives), matched to the disk, with a caveat that disk numbers change.
+  - **Event 51** (a cached read or write failed) was added on 22 Dec 2026. A SanDisk Ultra passed a Full test, then twice lost its connection for under a second while a file on it was being deleted. Windows logged only 51, so Inspect said "No problems found". The failing ADATA had logged 51 too. The two times a stick was pulled out by hand on this PC logged none, but pulling one out in the middle of a write can. It doesn't count towards the retries of a Full test (§3).
+  - **Event 154** (the drive answered with a hardware error) was added the same day and reads the same in the app. In Microsoft's published disk driver, Windows logs nothing else for such an error. Not seen on this PC yet.
   - Event 157 is logged on every unplug without ejecting, so it is shown but never counted as an error.
   - **Ejecting the drive during a FlashProof test** makes Windows log a burst of event 11 ("controller error"). It's Windows' own "is the drive ready?" check (`IOCTL_STORAGE_CHECK_VERIFY2`) failing with no status, retried every 0.5 s, in the seconds before the worker is told to let go. Seen twice on the SanDisk, 0.6–5.1 s before the test ended. Stopping a test and ejecting an idle drive logged nothing.
     - So event 11s on the same drive, from 30 s before to 5 s after the end of one of its FlashProof tests, are shown but not counted, with that explanation. This applies only to tests that ended because the drive was removed and saw no I/O errors.
     - The test's journal gives the times.
     - Other event kinds still count, and so do event 11s outside that window.
-- **Failed USB devices:** a scan for USB devices with problem codes, and for USB storage that never produced a disk.
-- **Optional:** read every existing file unbuffered (the prototype read could come from RAM) and list unreadable files. A successful read proves the file is readable, not that its contents are correct.
+- **Failed USB devices:** a scan for USB storage and unidentified USB devices with problem codes, and for USB storage that never produced a disk.
+- **Optional:** read every existing file unbuffered (the prototype read could come from RAM) and list unreadable files. A successful read proves the file is readable, not that its contents are correct. If the drive itself goes away, the read stops and says so, and the remaining files aren't called unreadable. A time-out on one file doesn't count as that.
 
 ### 6.4 Speed reporting
 - **Shown:** average and worst sustained write and read speed (worst 256 MiB slice), plus a chart over the test.
@@ -325,7 +334,7 @@ Read errors are recorded separately, with their offset and Win32 error code.
 
 ## 11. Design notes kept for the v1.1 quick fake check
 - **Algorithm:**
-  - A port of f3probe v10 under GPL-3.0, credited: it doesn't reset the drive and reads back in random order.
+  - Our own implementation, not f3's code (decided 22 December 2026), so the license exception never needs f3's authors to agree. Two ideas of f3probe v10 to keep, with credit: it doesn't reset the drive, and it reads back in random order.
   - Lock and dismount every volume on the disk (`FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME`) and run on `\\.\PhysicalDriveN`.
   - Refuse to run if locking fails, or if a volume is BitLocker-encrypted.
 - **Crash-safe undo log** (fixes a data-loss bug in a naive backup-and-restore):
@@ -368,7 +377,7 @@ Read errors are recorded separately, with their offset and Win32 error code.
 1. **v1 scope:** decided on 12 November 2026. v1 is Inspect + Full test; the quick fake check comes in v1.1.
 2. **Name:** decided. *14 November 2026: the app is **FlashProof**, renamed from the placeholder "FlashCheck" after web name checks. The official trademark registers (USPTO, EU, UK, WIPO) were not searched.*
 3. **Signing:** which country will you publish from? This decides whether Artifact Signing is available.
-4. **Test hardware:** are you OK buying a few cheap fake drives and cards (roughly $5–15 each)?
+4. **Test hardware:** a few cheap fake drives and cards (roughly $5–15 each). Agreed on 22 December 2026: at least one actual fake is tested before v1.0, and the README says it's untested until then.
 5. **UI languages:** decided on 12 November 2026: English only for v1, with all on-screen text kept in one file so translation can come later.
 6. **Supported Windows versions:** decided on 12 November 2026: Windows 10 22H2 and 11, x64 and ARM64. Only Windows 11 x64 can be tested on the development PC; the rest is tested in M4.
 7. **Layout:** decided on 12 November 2026: one screen at a time. The home screen lists the drives as cards, each with Inspect and Full test buttons; each step then fills the window, with a Back button.

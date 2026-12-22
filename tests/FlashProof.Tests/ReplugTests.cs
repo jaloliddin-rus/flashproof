@@ -97,6 +97,23 @@ public class ReplugTests
     }
 
     [Fact]
+    public async Task The_files_already_on_it_are_compared_on_the_drive_as_it_was_opened_again()
+    {
+        // The real 32 MiB are full of the user's file, so the test overwrites it and every record still reads back.
+        // The volume the test wrote to stays unplugged: reading through that one would end as a lost drive.
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB) { Flash = FlashKind.Wraparound, RealCapacity = 32 * MiB };
+        device.AddExistingFile("movie.mkv", 63 * MiB / 2, seed: 7);
+
+        var result = await RunAsync(device, host, new Replug(device, device.Reopened()));
+
+        Assert.True(result.Evidence.Replugged);
+        Assert.Empty(result.Evidence.Errors);
+        Assert.True(result.Evidence.ExistingFilesChanged);
+        Assert.Equal(Verdict.DataErrors, result.Verdict.Verdict);
+    }
+
+    [Fact]
     public async Task Another_card_is_refused_and_never_read_as_the_tested_one()
     {
         using var host = new HostFolder();

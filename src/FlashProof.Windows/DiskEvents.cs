@@ -23,6 +23,13 @@ public enum DiskEventKind
 
     /// <summary>129 from the UAS driver: a request timed out and the drive was reset. Ordinary (non-UAS) flash drives never log it.</summary>
     UasReset,
+
+    /// <summary>
+    /// disk 51: a read or write of cached file data, or of the file system's own records, failed. Seen when a stick lost
+    /// its connection for a moment (22 Dec 2026); pulling a drive out while Windows is writing to it can log it too.
+    /// disk 154: the drive answered with a hardware error, and Windows logs nothing else for that.
+    /// </summary>
+    FailedIo,
 }
 
 /// <summary>How sure it is that an event is about the inspected drive.</summary>
@@ -80,11 +87,11 @@ public static partial class DiskEvents
     static readonly XNamespace Ns = "http://schemas.microsoft.com/win/2004/08/events/event";
 
     /// <summary>
-    /// Disk events 7, 11, 153 and 157, and 129 only from the UAS driver: other sources log unrelated 129s (Hyper-V does
+    /// Disk events 7, 11, 51, 153, 154 and 157, and 129 only from the UAS driver: other sources log unrelated 129s (Hyper-V does
     /// on the development PC). Source names are matched without regard to case.
     /// </summary>
-    static string Query(TimeSpan window) =>
-        $"*[System[((Provider[@Name='disk'] and (EventID=7 or EventID=11 or EventID=153 or EventID=157)) or (Provider[@Name='{UasDriver}'] and EventID=129))" +
+    internal static string Query(TimeSpan window) =>
+        $"*[System[((Provider[@Name='disk'] and (EventID=7 or EventID=11 or EventID=51 or EventID=153 or EventID=154 or EventID=157)) or (Provider[@Name='{UasDriver}'] and EventID=129))" +
         $" and TimeCreated[timediff(@SystemTime) <= {(long)window.TotalMilliseconds}]]]";
 
     /// <summary>The events of the last 24 h about this disk, newest first; null if the log can't be read.</summary>
@@ -157,6 +164,7 @@ public static partial class DiskEvents
         {
             7 => DiskEventKind.BadBlock,
             11 => DiskEventKind.ControllerError,
+            51 or 154 => DiskEventKind.FailedIo,
             153 => DiskEventKind.RetriedIo,
             157 => DiskEventKind.SurpriseRemoval,
             _ => null,
@@ -166,6 +174,14 @@ public static partial class DiskEvents
         var match = arrival is { } a && e.Time >= a ? DiskEventMatch.ThisPlugIn : DiskEventMatch.EarlierSameDiskNumber;
         return new DiskEvent(kind.Value, e.Time, diskNumber, match);
     }
+
+    /// <summary>
+    /// How many retried I/Os (event 153) were logged between two moments for the disk with this number (design §3).
+    /// After a replug its number may have been another drive's before, so only events since it was plugged in count.
+    /// </summary>
+    internal static int RetriesDuring(IEnumerable<LoggedEvent> logged, int diskNumber, DateTimeOffset? arrival, DateTimeOffset from, DateTimeOffset to) =>
+        logged.Count(e => e.Time >= from && e.Time <= to
+            && About(e, diskNumber, arrival, onUas: false) is { Kind: DiskEventKind.RetriedIo, Match: DiskEventMatch.ThisPlugIn });
 
     /// <summary>An event rendered as XML by the event log, or null if it lacks the source, ID or time.</summary>
     internal static LoggedEvent? Parse(string xml)

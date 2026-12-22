@@ -57,6 +57,12 @@ public interface IWorkerDevices
     /// False if it can't tell, so the verdict stays Connection problem suspected.
     /// </summary>
     bool LayoutChanged(VolumeIdentity identity);
+
+    /// <summary>
+    /// After a pass: how many reads and writes Windows had to retry on this drive between the test's start and end
+    /// (disk event 153, design §3). 0 if it can't tell.
+    /// </summary>
+    int RetriedIo(string deviceInstanceId, DateTimeOffset from, DateTimeOffset to);
 }
 
 /// <summary>A command the worker refuses; <see cref="Code"/> is one of <see cref="WorkerErrors"/>.</summary>
@@ -235,7 +241,18 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
             var identity = LastIdentity(spec, result, request.JournalPath);
             bool stayed = result.Evidence.DeviceRemoved && identity is not null && await StayedPluggedInAsync(spec.DeviceInstanceId, identity);
             if (stayed && devices.LayoutChanged(identity!))
-                Decide(result, request.JournalPath);
+            {
+                // The drive overwrote its own partition table or volume ID while it stayed plugged in: Data errors, not a
+                // connection problem (design §3).
+                result.Evidence.LayoutChanged = true;
+                DecideAgain(result, request.JournalPath);
+            }
+            else if (result.Verdict.Verdict is Verdict.PassedCapacityConfirmed or Verdict.PassedCapacityNotChecked)
+            {
+                result.Evidence.RetriedIo = (replug?.RetriesBefore ?? 0) + devices.RetriedIo(spec.DeviceInstanceId, result.StartedAt, result.FinishedAt);
+                if (result.Evidence.RetriedIo > 0)
+                    DecideAgain(result, request.JournalPath);
+            }
             return new ResultMessage(result, request.JournalPath, stayed);
         }
         finally
@@ -262,21 +279,41 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
         return true;
     }
 
-    /// <summary>The identity the test last opened the drive with: the confirmed one, or the one read after a replug.</summary>
-    static VolumeIdentity? LastIdentity(StartSpec spec, TestResult result, string journalPath) =>
-        result.Evidence.Replugged ? JournalStore.Load(journalPath).IdentityAfterReplug : spec.ConfirmedIdentity;
+    /// <summary>
+    /// The identity the test last opened the drive with: the confirmed one, or the one read after a replug (null if the
+    /// journal that holds it can't be read).
+    /// </summary>
+    internal static VolumeIdentity? LastIdentity(StartSpec spec, TestResult result, string journalPath)
+    {
+        if (!result.Evidence.Replugged)
+            return spec.ConfirmedIdentity;
+        try
+        {
+            return JournalStore.Load(journalPath).IdentityAfterReplug;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
-    /// The drive overwrote its own partition table or volume ID while it stayed plugged in: Data errors, not a
-    /// connection problem (design §3). The journal is updated to match what the app is told.
+    /// Decides again after the worker added evidence the runner couldn't see. The journal is updated to match what the
+    /// app is told, if it can be: the result goes to the app either way.
     /// </summary>
-    static void Decide(TestResult result, string journalPath)
+    static void DecideAgain(TestResult result, string journalPath)
     {
-        result.Evidence.LayoutChanged = true;
         result.Verdict = VerdictEngine.Decide(result.Evidence);
-        var journal = JournalStore.Load(journalPath);
-        journal.Result = result;
-        JournalStore.Save(journalPath, journal);
+        try
+        {
+            var journal = JournalStore.Load(journalPath);
+            journal.Result = result;
+            journal.Status = JournalStatus.Finished; // the runner's own last save may have failed
+            JournalStore.Save(journalPath, journal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>The handles and removal watch the test holds on its drive; a replug lets go of them and takes new ones.</summary>
@@ -306,12 +343,18 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
     sealed class ReplugWait(Worker worker, IWorkerDevices devices, StartSpec spec, Lease lease, Action onQueryRemove) : IReplug
     {
         readonly Lock gate = new();
+        readonly DateTimeOffset started = DateTimeOffset.UtcNow;
         Dictionary<string, DateTimeOffset?>? seen;
 
         IWorkerDevices Devices => devices;
 
+        /// <summary>The retries Windows logged until writing ended. Counted before the drive leaves: after that, its events can't be told from another drive's.</summary>
+        public int RetriesBefore { get; private set; }
+
         public async Task<ITestVolume> NextAsync(CancellationToken ct)
         {
+            if (seen is null) // only this method sets it
+                RetriesBefore = Devices.RetriedIo(spec.DeviceInstanceId, started, DateTimeOffset.UtcNow);
             bool first;
             lock (gate)
             {
@@ -493,6 +536,8 @@ public sealed class WindowsDevices : IWorkerDevices
     /// <summary>A healthy drive answers in milliseconds; a dead one can hang indefinitely (design §4).</summary>
     public static readonly TimeSpan InspectTimeout = TimeSpan.FromSeconds(10);
 
+    static readonly TimeSpan RetryPause = TimeSpan.FromMilliseconds(500);
+
     public string SessionsFolder { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashProof", "sessions");
 
@@ -502,10 +547,11 @@ public sealed class WindowsDevices : IWorkerDevices
     {
         var system = SystemFacts.Read();
         var ejectedTests = DiskEvents.ReadEjectedTests(SessionsFolder);
+        DeviceScan.WaitForStarting();
         long start = Stopwatch.GetTimestamp();
         // Each on a thread of its own, so a hung drive holds up neither the others nor the thread pool.
         var inspections = DeviceScan.FindCandidates()
-            .Select(c => (Candidate: c, Task: Task.Factory.StartNew(() => Read(c, system), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)))
+            .Select(c => (Candidate: c, Task: Task.Factory.StartNew(() => ReadTwice(() => Read(c, system), RetryPause), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)))
             .ToList();
         var scanned = new List<ScannedDevice>();
         foreach (var (candidate, task) in inspections)
@@ -516,17 +562,34 @@ public sealed class WindowsDevices : IWorkerDevices
         return new DevicesMessage(scanned, DeviceScan.FindProblemDevices());
     }
 
-    /// <summary>The disk, and for a Ready one its test volume's identity, which the user confirms (design §5.2).</summary>
-    static (DiskInfo Disk, VolumeIdentity? Identity) Read(DiskCandidate candidate, SystemFacts system)
+    /// <summary>One failed call can be a drive or card that's still starting, or in use for a moment, so it's tried again before the drive is called not working.</summary>
+    internal static T ReadTwice<T>(Func<T> read, TimeSpan pause)
     {
-        var disk = DeviceScan.Inspect(candidate);
-        if (Eligibility.Check(disk, system) is not null || Eligibility.TestVolume(disk) is not { } testVolume)
-            return (disk, null);
-        using var volume = WindowsTestVolume.Open(testVolume.GuidPath, candidate.InstanceId);
-        return (disk, volume.ReadIdentity());
+        try
+        {
+            return read();
+        }
+        catch (StorageIoException)
+        {
+            Thread.Sleep(pause);
+            return read();
+        }
     }
 
-    static ScannedDevice Scanned(DiskCandidate candidate, Task<(DiskInfo Disk, VolumeIdentity? Identity)> inspect, TimeSpan wait, SystemFacts system,
+    /// <summary>The disk, the folders earlier tests left on its test volume, and for a Ready one that volume's identity, which the user confirms (design §5.2).</summary>
+    static (DiskInfo Disk, VolumeIdentity? Identity, IReadOnlyList<string>? TestFolders) Read(DiskCandidate candidate, SystemFacts system)
+    {
+        var disk = DeviceScan.Inspect(candidate);
+        if (Eligibility.TestVolume(disk) is not { FileSystem.Length: > 0 } testVolume)
+            return (disk, null, null);
+        var testFolders = DeviceScan.FindTestFolders(testVolume.GuidPath);
+        if (Eligibility.Check(disk, system) is not null)
+            return (disk, null, testFolders);
+        using var volume = WindowsTestVolume.Open(testVolume.GuidPath, candidate.InstanceId);
+        return (disk, volume.ReadIdentity(), testFolders);
+    }
+
+    static ScannedDevice Scanned(DiskCandidate candidate, Task<(DiskInfo Disk, VolumeIdentity? Identity, IReadOnlyList<string>? TestFolders)> inspect, TimeSpan wait, SystemFacts system,
         IReadOnlyList<EjectedTest> ejectedTests)
     {
         try
@@ -540,9 +603,9 @@ public sealed class WindowsDevices : IWorkerDevices
             var inner = ex.InnerException ?? ex;
             return NotWorking(candidate, inner is StorageIoException ? inner.Message : $"{inner.GetType().Name}: {inner.Message}");
         }
-        var (disk, identity) = inspect.Result;
+        var (disk, identity, testFolders) = inspect.Result;
         var report = Inspection.Run(disk, system, ejectedTests);
-        return new ScannedDevice(candidate, report.Status, report, identity, null);
+        return new ScannedDevice(candidate, report.Status, report, identity, null, testFolders);
     }
 
     static ScannedDevice NotWorking(DiskCandidate candidate, string why) =>
@@ -585,25 +648,29 @@ public sealed class WindowsDevices : IWorkerDevices
 
     public TimeSpan ReplugPollInterval { get; } = TimeSpan.FromSeconds(1);
 
-    public bool LayoutChanged(VolumeIdentity identity)
+    public bool LayoutChanged(VolumeIdentity identity) =>
+        FromTestedDrive(identity.DeviceInstanceId, disk => disk.MediaPresent && DeviceScan.LayoutChanged(disk, identity));
+
+    public int RetriedIo(string deviceInstanceId, DateTimeOffset from, DateTimeOffset to) => FromTestedDrive(deviceInstanceId, disk =>
+        DiskEvents.ReadLog(DateTimeOffset.UtcNow - from) is { } logged ? DiskEvents.RetriesDuring(logged, disk.DiskNumber, disk.LastArrival, from, to) : 0);
+
+    /// <summary>
+    /// What <paramref name="read"/> finds out from the tested drive, read again now; false or 0 if that fails. Only that
+    /// drive is opened, on a thread of its own and with the scan's time limit: a failing drive can hang.
+    /// </summary>
+    static T FromTestedDrive<T>(string instanceId, Func<DiskInfo, T> read) where T : struct
     {
-        // Only the tested drive is opened, on a thread of its own and with the scan's time limit: a failing drive can hang.
-        var read = Task.Factory.StartNew(
-            () => DeviceScan.FindCandidates().FirstOrDefault(c => c.InstanceId.Equals(identity.DeviceInstanceId, StringComparison.OrdinalIgnoreCase)) is { } c
-                ? DeviceScan.Inspect(c) : null,
+        var task = Task.Factory.StartNew(
+            () => DeviceScan.FindCandidates().FirstOrDefault(c => c.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase)) is { } c
+                ? read(DeviceScan.Inspect(c)) : default,
             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            if (!read.Wait(InspectTimeout) || read.Result is not { MediaPresent: true } disk)
-                return false;
-            if (disk.PartitionTableId != identity.PartitionTableId)
-                return true;
-            var volume = disk.Volumes.FirstOrDefault(v => v.GuidPath.Equals(identity.VolumeGuidPath, StringComparison.OrdinalIgnoreCase));
-            return volume is { Error: 0 } && volume.Serial != identity.VolumeSerial;
+            return task.Wait(InspectTimeout) ? task.Result : default;
         }
         catch (AggregateException)
         {
-            return false;
+            return default;
         }
     }
 

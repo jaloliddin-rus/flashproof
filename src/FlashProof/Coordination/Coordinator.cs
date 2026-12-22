@@ -59,6 +59,7 @@ public sealed class Coordinator : IDisposable
     CoordinatorState stopping; // the operation being stopped
     long lastProgress, lastHeartbeat, stopAsked;
     (WorkPhase, long)? lastProgressMark;
+    string? session; // the current or last test's
     bool killed;
 
     /// <param name="startWorker">Starts a worker; called again after one ends.</param>
@@ -179,6 +180,15 @@ public sealed class Coordinator : IDisposable
     {
         if (State != CoordinatorState.Idle)
             throw new InvalidOperationException($"Another operation is running ({State}).");
+        // Before the worker is started: if it can't be, an earlier drive's result must not show as this one's.
+        if (command is StartCommand start)
+        {
+            samples.Clear();
+            (Outcome, session) = (null, start.Spec.SessionId);
+        }
+        if (operation == CoordinatorState.ReadingFiles)
+            Files = null;
+        (Progress, Replug) = (null, null);
         if (worker is null)
         {
             try
@@ -193,14 +203,7 @@ public sealed class Coordinator : IDisposable
             }
             _ = PumpAsync(worker);
         }
-        if (operation == CoordinatorState.Testing)
-        {
-            samples.Clear();
-            Outcome = null;
-        }
-        if (operation == CoordinatorState.ReadingFiles)
-            Files = null;
-        (State, Responsiveness, Stuck, Error, Progress, lastProgressMark) = (operation, Responsiveness.Ok, false, null, null, null);
+        (State, Responsiveness, Stuck, Error, lastProgressMark) = (operation, Responsiveness.Ok, false, null, null);
         lastProgress = lastHeartbeat = clock.GetTimestamp();
         worker.Send(WorkerProtocol.Serialize(command));
         Raise();
@@ -270,7 +273,9 @@ public sealed class Coordinator : IDisposable
                 return; // answers to a command, not the end of the operation
             case ErrorMessage error:
                 Error = error;
-                if (Running(CoordinatorState.Testing) && error.Code == WorkerErrors.Cancelled)
+                if (Running(CoordinatorState.Testing) && Progress is not null) // it had begun, so it wasn't refused: it ended without a result
+                    Outcome = TestOutcome.WithoutResult(State == CoordinatorState.Stopping ? InterruptReason.Cancelled : InterruptReason.Unfinished, session);
+                else if (Running(CoordinatorState.Testing) && error.Code == WorkerErrors.Cancelled)
                     Outcome = TestOutcome.WithoutResult(InterruptReason.Cancelled);
                 End();
                 break;
@@ -291,13 +296,13 @@ public sealed class Coordinator : IDisposable
         if (State == CoordinatorState.Stopping)
         {
             if (stopping == CoordinatorState.Testing)
-                Outcome = TestOutcome.WithoutResult(InterruptReason.Cancelled);
+                Outcome = TestOutcome.WithoutResult(InterruptReason.Cancelled, session);
         }
         else
         {
             Error = new ErrorMessage(WorkerLost, "The worker stopped unexpectedly.");
             if (State == CoordinatorState.Testing)
-                Outcome = TestOutcome.WithoutResult(InterruptReason.Unfinished);
+                Outcome = TestOutcome.WithoutResult(InterruptReason.Unfinished, session);
         }
         End();
         Raise();

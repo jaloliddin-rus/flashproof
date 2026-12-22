@@ -15,6 +15,9 @@
           <TextBlock Text="{Binding TimeRange}" />
         </StackPanel>
       </Border>
+      <Border Classes="notice" IsVisible="{Binding EarlierTestFiles, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+        <TextBlock Text="{Binding EarlierTestFiles}" />
+      </Border>
       <Border Classes="notice">
         <TextBlock FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.FakeDamageWarning}" /></TextBlock>
       </Border>

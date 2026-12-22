@@ -97,6 +97,43 @@ public class JournalTests
         Assert.False(File.Exists(host.JournalPath + ".tmp"));
     }
 
+    /// <summary>A virus scanner or backup reading the journal: while it's open, Windows doesn't let it be replaced.</summary>
+    static FileStream OpenElsewhere(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    [Fact]
+    public async Task A_save_waits_for_a_program_that_has_the_journal_open()
+    {
+        using var host = new HostFolder();
+        var journal = Sample();
+        journal.Status = JournalStatus.Running;
+        JournalStore.Save(host.JournalPath, journal);
+        var reader = OpenElsewhere(host.JournalPath);
+        var closed = Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            reader.Dispose();
+        });
+
+        journal.Status = JournalStatus.Finished;
+        JournalStore.Save(host.JournalPath, journal);
+        await closed;
+
+        Assert.Equal(JournalStatus.Finished, JournalStore.Load(host.JournalPath).Status);
+    }
+
+    [Fact]
+    public void A_save_that_still_fails_after_3_seconds_throws()
+    {
+        using var host = new HostFolder();
+        JournalStore.Save(host.JournalPath, Sample());
+        using var reader = OpenElsewhere(host.JournalPath);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.Throws<UnauthorizedAccessException>(() => JournalStore.Save(host.JournalPath, Sample()));
+
+        Assert.InRange(clock.Elapsed.TotalSeconds, 2.9, 15);
+    }
+
     [Fact]
     public void A_journal_from_a_newer_version_is_refused()
     {

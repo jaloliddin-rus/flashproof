@@ -21,9 +21,10 @@ foreach ($rid in 'win-x64', 'win-arm64') {
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $release 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.txt') $release
 
-# "hash  name", the format sha256sum -c reads.
-Get-ChildItem $release -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
-    "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
-} | Set-Content (Join-Path $release 'SHA256SUMS.txt') -Encoding ascii
+# "hash  name" with Unix line ends, the format sha256sum -c reads.
+$sums = Get-ChildItem $release -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
+    "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)`n"
+}
+Set-Content (Join-Path $release 'SHA256SUMS.txt') ($sums -join '') -Encoding ascii -NoNewline
 
 Get-ChildItem $release | Format-Table Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } -AutoSize

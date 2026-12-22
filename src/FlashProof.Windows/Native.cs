@@ -51,10 +51,13 @@ internal static partial class Native
     public const int ErrorNotSupported = 50;
     public const int ErrorMoreData = 234;
     public const int ErrorOperationAborted = 995;
+    public const int ErrorUnrecognizedVolume = 1005; // "The volume does not contain a recognized file system."
     public const int ErrorWriteProtect = 19;
     public const int ErrorNotReady = 21;
     public const int ErrorNoMediaInDrive = 1112;
-    public const int ErrorSharingViolation = 32;
+    public const int FveLockedVolume = unchecked((int)0x8031_0000); // FVE_E_LOCKED_VOLUME: "This drive is locked by BitLocker Drive Encryption."
+    public const int ErrorSemTimeout = 121;
+    public const int ErrorTimeout = 1460;
     public const int ErrorInsufficientBuffer = 122;
     public const int ErrorNoMoreItems = 259;
 
@@ -91,6 +94,8 @@ internal static partial class Native
     public static readonly DevPropKey DeviceInstanceId = new(new("78c34fc8-104a-4aca-9ea4-524d52996e57"), 256);
     public static readonly DevPropKey DeviceFriendlyName = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
     public static readonly DevPropKey DeviceDescription = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 2);
+    public static readonly DevPropKey DeviceHardwareIds = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 3);
+    public static readonly DevPropKey DeviceCompatibleIds = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 4);
     public static readonly DevPropKey DeviceService = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 6);
     public static readonly DevPropKey DeviceLastArrivalDate = new(new("83da6326-97a6-4088-9453-a1923f573b29"), 102);
     public static readonly DevPropKey DeviceCapabilities = new(new("a45c254e-df1c-4efd-8020-67d146a850e0"), 17);

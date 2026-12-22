@@ -60,6 +60,11 @@ public enum CantTestReason
 
     /// <summary>The volume spans more than one disk.</summary>
     VolumeSpansDisks,
+
+    /// <summary>Windows or another program stopped the test from using the drive (<see cref="IoErrorKind.AccessBlocked"/>).</summary>
+    BlockedByPc,
+    /// <summary>Windows gave an error reading the file system or its free space, so nothing is known about its format.</summary>
+    CouldNotRead,
 }
 
 public enum InterruptReason
@@ -76,6 +81,9 @@ public enum InterruptReason
 
     /// <summary>The app closed or crashed, so the worker stopped the test (design §5.4: worker self-exit).</summary>
     AppClosed,
+
+    /// <summary>The journal couldn't be saved on the PC's own disk during the test.</summary>
+    RecordNotSaved,
 }
 
 /// <summary>Both results of a test, plus what they rest on.</summary>
@@ -98,6 +106,9 @@ public enum TestPhase
 
     /// <summary>Waiting for the drive to be unplugged and plugged back in before verifying (design §6.2 step 7).</summary>
     Replug,
+
+    /// <summary>Reading samples of the files already on the drive, before anything is written (design §6.2 step 2).</summary>
+    ExistingFiles,
 }
 
 /// <summary>How the fill ended.</summary>
@@ -186,6 +197,15 @@ public sealed class TestEvidence
     /// </summary>
     public bool LayoutChanged { get; set; }
 
+    /// <summary>Reads and writes Windows had to retry during the test (disk event 153), although all of them succeeded in the end.</summary>
+    public int RetriedIo { get; set; }
+
+    /// <summary>
+    /// A file that was on the drive before the test reads back differently after it, though nobody changed the file: the
+    /// drive overwrote it with test data, as a fake does whose real memory is full.
+    /// </summary>
+    public bool ExistingFilesChanged { get; set; }
+
     public bool DeviceRemoved => Errors.Any(e => e.Kind == IoErrorKind.DeviceRemoved);
 }
 
@@ -215,7 +235,9 @@ public static class VerdictEngine
             return Result(Verdict.CantTest);
         if (e.Interrupted is { } reason)
             return Result(Verdict.Interrupted, why: reason);
-        if (e.DeviceRemoved && !e.LayoutChanged) // a drive that changed its own layout falls through to Data errors
+        // Wrong data already found is proof, whatever happened to the connection afterwards.
+        bool badData = e.WrapSize is not null || e.Boundary is not null || e.Counts.NotOk > 0 || e.EarlyCheckBadSamples > 0 || e.ExistingFilesChanged;
+        if (e.DeviceRemoved && !e.LayoutChanged && !badData) // a drive that changed its own layout falls through to Data errors
             return userSaysUnplugged ? Result(Verdict.Interrupted, why: InterruptReason.UserUnplugged) : Result(Verdict.ConnectionProblemSuspected);
         if (e.Errors.Any(x => x.Kind == IoErrorKind.WriteProtected))
             return Result(Verdict.WriteProtected);
@@ -227,8 +249,12 @@ public static class VerdictEngine
                 ? Result(Verdict.NotStoringData)
                 : Result(Verdict.FakeCapacity, CapacityResult.Fake, b.DiskOffset);
         }
-        if (e.Counts.NotOk > 0 || e.Errors.Count > 0 || e.EarlyCheckBadSamples > 0 || e.WrittenBytes == 0 || e.VerifiedBytes < e.WrittenBytes)
+        if (!badData && e.Errors.Any(x => x.Kind == IoErrorKind.AccessBlocked))
+            return Result(Verdict.CantTest) with { CantTestReason = CantTestReason.BlockedByPc };
+        if (badData || e.Errors.Count > 0 || e.WrittenBytes == 0 || e.VerifiedBytes < e.WrittenBytes)
             return Result(Verdict.DataErrors);
+        if (e.RetriedIo > 0)
+            return Result(Verdict.ConnectionProblemSuspected);
         return coverage >= CapacityCoverage
             ? Result(Verdict.PassedCapacityConfirmed, CapacityResult.Confirmed)
             : Result(Verdict.PassedCapacityNotChecked);

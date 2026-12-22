@@ -126,6 +126,36 @@ public sealed class CoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_confirmation_and_Inspect_screens_name_an_earlier_tests_files()
+    {
+        var main = new MainViewModel(coordinator, clock, new NoFiles());
+        await EmitAsync(new HelloMessage(WorkerProtocol.Version, "1"), new DevicesMessage([], []));
+        var report = Inspection.Report(EligibilityTests.SanDisk(volumes: [EligibilityTests.Ventoy(free: 68_600_000)]), EligibilityTests.Pc, []);
+        var drive = new ScannedDevice(report.Disk.Device, report.Status, report, devices.Drive.ReadIdentity(), null);
+        var leftovers = drive with { TestFolders = ["FlashProof-a"] };
+
+        Assert.Null(new ConfirmViewModel(main, drive, () => { }).EarlierTestFiles);
+        Assert.StartsWith("An earlier test left its files on this drive, in the folder FlashProof-a.", new ConfirmViewModel(main, leftovers, () => { }).EarlierTestFiles);
+        Assert.Contains("in the folder FlashProof-a.", new InspectViewModel(main, leftovers).StatusAdvice);
+        Assert.DoesNotContain("Copy some files off", new InspectViewModel(main, leftovers).StatusAdvice);
+    }
+
+    [Fact]
+    public async Task The_confirmation_screen_says_what_a_test_can_cost_and_leave_behind()
+    {
+        var main = new MainViewModel(coordinator, clock, new NoFiles());
+        await EmitAsync(new HelloMessage(WorkerProtocol.Version, "1"), new DevicesMessage([], []));
+        var report = Inspection.Report(EligibilityTests.SanDisk(), EligibilityTests.Pc, []);
+
+        var confirm = new ConfirmViewModel(main, new ScannedDevice(report.Disk.Device, null, report, devices.Drive.ReadIdentity(), null), () => { });
+
+        Assert.Equal("FlashProof will fill the free space on E: with test files in a folder of its own, and read them all back. If the drive passes, it deletes them. " +
+            "If the test stops or finds a problem, they stay on the drive for you to delete. Your existing files are kept.", confirm.WhatIsWritten);
+        Assert.Equal("If this drive is fake or failing, writing to it can damage the files on it. " +
+            "The test also overwrites the free space, so deleted files can't be recovered afterwards.", Text.FakeDamageWarning);
+    }
+
+    [Fact]
     public async Task No_progress_for_15_s_is_slow_and_for_60_s_not_responding()
     {
         coordinator.StartTest(devices.Spec());
@@ -562,6 +592,303 @@ public sealed class CoordinatorTests : IAsyncLifetime
         Assert.Single(real); // one worker did it all
     }
 
+    /// <summary>The app's screens over this coordinator, after the first scan.</summary>
+    async Task<MainViewModel> OpenAppAsync(IUserFiles? files = null)
+    {
+        var main = new MainViewModel(coordinator, clock, files ?? new NoFiles());
+        await EmitAsync(new HelloMessage(WorkerProtocol.Version, "1"), new DevicesMessage([], []));
+        return main;
+    }
+
+    /// <summary>A Ready drive as the scan reports it.</summary>
+    static ScannedDevice Drive(string product = "SanDisk 3.2Gen1", DiskInfo? disk = null, IReadOnlyList<DiskEvent>? events = null, bool eventsRead = true)
+    {
+        disk ??= EligibilityTests.SanDisk();
+        disk = disk with { Descriptor = disk.Descriptor with { Product = product } };
+        var report = Inspection.Report(disk, EligibilityTests.Pc, eventsRead ? events ?? [] : null);
+        var identity = new VolumeIdentity(disk.Device.InstanceId, product, "0001", disk.Size, 512, 512, default, 1, disk.PartitionTableId, FakeDevices.VolumeGuidPath, 1);
+        return new ScannedDevice(disk.Device, report.Status, report, report.Status is null ? identity : null, null);
+    }
+
+    static readonly DiskEvent BadBlock = new(DiskEventKind.BadBlock, DateTimeOffset.UnixEpoch, 2, DiskEventMatch.ThisPlugIn);
+
+    /// <summary>Opens Inspect for the drive and starts "Read every file" on its first volume.</summary>
+    static InspectViewModel ReadFirstVolume(MainViewModel main, ScannedDevice drive)
+    {
+        main.ShowInspect(drive);
+        var inspect = Assert.IsType<InspectViewModel>(main.Current);
+        inspect.Volumes[0].ReadCommand.Execute(null);
+        return inspect;
+    }
+
+    [Fact]
+    public async Task A_test_that_cant_start_shows_the_error_never_the_last_drives_result()
+    {
+        var main = await OpenAppAsync();
+        main.StartTest(Drive("Stick A"), devices.Spec());
+        await EmitAsync(new ProgressMessage(WorkPhase.Verify, 64 * MiB, 64 * MiB, 1e6), new SampleMessage(TestPhase.Verify, 0, 4 * MiB, 0.5), Result(Passed),
+            new ReplugMessage(ReplugStep.Ejected)); // an answer to Eject now that came late
+        Assert.Equal("Passed: capacity confirmed", Assert.IsType<ResultViewModel>(main.Current).Title);
+        Worker.Exit(); // killed or crashed while nothing ran
+        await dispatcher.RunAsync();
+        startWorker = () => throw new IOException("Access is denied.");
+
+        main.StartTest(Drive("Stick B"), devices.Spec("session-2"));
+
+        var test = Assert.IsType<TestViewModel>(main.Current);
+        Assert.Equal("The test couldn't start. Access is denied.", test.Error);
+        Assert.False(test.IsRunning);
+        Assert.Empty(test.ReadSlices);
+        Assert.Null(coordinator.Outcome);
+        Assert.Null(coordinator.Progress);
+        Assert.Null(coordinator.Replug);
+    }
+
+    [Fact]
+    public async Task A_read_that_cant_start_shows_the_error_never_the_last_volumes_files()
+    {
+        var main = await OpenAppAsync();
+        var inspect = ReadFirstVolume(main, Drive());
+        await EmitAsync(new FilesMessage(new FileReadResult(3, 300, 0, [])));
+        Assert.EndsWith("Read 3 files (300 bytes). All of them could be read.", inspect.ReadMessage);
+        Worker.Exit();
+        await dispatcher.RunAsync();
+        startWorker = () => throw new IOException("Access is denied.");
+
+        inspect.Volumes[1].ReadCommand.Execute(null);
+
+        Assert.Equal("Access is denied.", inspect.ReadMessage);
+        Assert.False(inspect.IsReading);
+    }
+
+    public enum TestEnd
+    {
+        Killed,
+        WorkerLost,
+        ErrorAfterProgress,
+        ErrorAfterProgressAndStop,
+    }
+
+    [Theory]
+    [InlineData(TestEnd.Killed, "The test was stopped.")]
+    [InlineData(TestEnd.WorkerLost, "The test stopped unexpectedly.")]
+    [InlineData(TestEnd.ErrorAfterProgress, "The test stopped unexpectedly.")]
+    [InlineData(TestEnd.ErrorAfterProgressAndStop, "The test was stopped.")]
+    public async Task A_test_that_ends_without_a_result_says_its_files_may_be_on_the_drive(TestEnd end, string why)
+    {
+        var main = await OpenAppAsync();
+        main.StartTest(Drive(), devices.Spec("20261222-080000-9f3a"));
+        await EmitAsync(new ProgressMessage(WorkPhase.Write, 30 * MiB, 64 * MiB, 1e6));
+        if (end is TestEnd.Killed or TestEnd.ErrorAfterProgressAndStop)
+            coordinator.Stop();
+        if (end == TestEnd.Killed)
+            After(10);
+        else if (end == TestEnd.WorkerLost)
+            Worker.Exit();
+        else
+            Worker.Emit(new ErrorMessage(WorkerErrors.Internal, "IOException: There is not enough space on the disk."));
+        await dispatcher.RunAsync();
+
+        var result = Assert.IsType<ResultViewModel>(main.Current);
+        Assert.Equal("Interrupted", result.Title);
+        Assert.Equal($"No result. Don't rely on this run. {why}", result.Explanation);
+        Assert.Equal("Test files may still be on the drive, in the folder FlashProof-20261222-080000-9f3a. If you find that folder, delete it before you test again.",
+            result.FilesKept);
+        Assert.Contains(result.FilesKept!, result.ReportText());
+    }
+
+    [Fact]
+    public async Task A_test_that_never_wrote_says_nothing_about_test_files()
+    {
+        var main = await OpenAppAsync();
+        main.StartTest(Drive(), devices.Spec());
+        await EmitAsync(new ErrorMessage(WorkerErrors.NotReady, "The drive can't be tested."));
+        Assert.Equal("The test couldn't start. The drive can't be tested.", Assert.IsType<TestViewModel>(main.Current).Error);
+
+        main.StartTest(Drive(), devices.Spec("session-2"));
+        coordinator.Stop();
+        await EmitAsync(new ErrorMessage(WorkerErrors.Cancelled, "Stopped before it started."));
+        var stopped = Assert.IsType<ResultViewModel>(main.Current);
+        Assert.Equal("No result. Don't rely on this run. The test was stopped.", stopped.Explanation);
+        Assert.Null(stopped.FilesKept);
+    }
+
+    [Fact]
+    public async Task The_questions_before_stopping_say_that_the_test_files_stay()
+    {
+        var main = await OpenAppAsync();
+        main.StartTest(Drive(), devices.Spec());
+        var test = Assert.IsType<TestViewModel>(main.Current);
+
+        test.StopCommand.Execute(null);
+        Assert.Equal("Stop the test? You'll get no result from this run, and the test files stay on the drive for you to delete.", test.StopQuestion);
+        test.StopNoCommand.Execute(null);
+        Assert.False(main.CanClose());
+        Assert.Equal("Close FlashProof? This stops the test. You'll get no result from this run, and the test files stay on the drive, " +
+            "in a folder whose name starts with FlashProof-.", test.StopQuestion);
+    }
+
+    [Fact]
+    public async Task Inspect_shows_the_watchdog_and_Stop_while_it_reads_files()
+    {
+        var main = await OpenAppAsync();
+        var inspect = ReadFirstVolume(main, Drive());
+        Assert.True(inspect.IsReading);
+        Assert.False(inspect.CanTest);
+
+        await HeartbeatsForAsync(15);
+        Assert.True(inspect.IsSlow);
+        Assert.True(inspect.CanStop);
+        await HeartbeatsForAsync(45);
+        Assert.True(inspect.IsNotResponding);
+        Assert.False(inspect.IsSlow);
+        Assert.False(inspect.CanStop); // the notice has a Stop of its own, next to Keep waiting
+
+        inspect.KeepWaitingCommand.Execute(null);
+        Assert.False(inspect.IsNotResponding);
+        Assert.True(inspect.CanStop);
+
+        Worker.ExitsWhenKilled = false; // stuck in I/O that can't be cancelled
+        inspect.StopCommand.Execute(null);
+        Assert.True(inspect.IsStopping);
+        Assert.False(inspect.CanStop);
+        After(30);
+        Assert.True(inspect.IsStuck);
+        Assert.False(inspect.IsStopping);
+        Assert.Equal("The drive SanDisk 3.2Gen1 is stuck. Unplug it.", inspect.StuckText);
+
+        Worker.Exit(); // the user unplugged it
+        await dispatcher.RunAsync();
+        Assert.False(inspect.IsReading);
+        Assert.False(inspect.IsStuck);
+        Assert.Equal("The read was stopped.", inspect.ReadMessage);
+    }
+
+    [Fact]
+    public async Task Inspect_opened_while_something_runs_doesnt_start_a_read()
+    {
+        var main = new MainViewModel(coordinator, clock, new NoFiles()); // the first scan is running
+        main.ShowInspect(Drive());
+        var inspect = Assert.IsType<InspectViewModel>(main.Current);
+
+        Assert.False(inspect.Volumes[0].CanRead);
+        inspect.Volumes[0].ReadCommand.Execute(null);
+        Assert.False(inspect.IsReading);
+        Assert.IsType<ScanCommand>(Assert.Single(Worker.Received));
+
+        await EmitAsync(new HelloMessage(WorkerProtocol.Version, "1"), new DevicesMessage([], []));
+        Assert.True(inspect.Volumes[0].CanRead);
+    }
+
+    [Fact]
+    public async Task A_drive_lost_during_the_read_is_a_problem_of_its_own_not_a_list_of_unreadable_files()
+    {
+        const string Lost = "The drive disappeared while its files were being read. Plug it back in, go back to your drives, and try again.";
+        var main = await OpenAppAsync();
+        var inspect = ReadFirstVolume(main, Drive());
+        Assert.True(inspect.NoProblemsFound);
+
+        await EmitAsync(new FilesMessage(new FileReadResult(100, 3_000_000_000, 0, [], DriveLost: true)));
+
+        Assert.False(inspect.NoProblemsFound);
+        Assert.Equal([Lost], inspect.Problems);
+        Assert.Empty(inspect.UnreadableFiles);
+        Assert.EndsWith($": {Lost} Read 100 files (3.0 GB).", inspect.ReadMessage);
+        Assert.False(inspect.ShowStatus); // "Ready to test" is no longer true
+        Assert.False(inspect.CanTest);
+        Assert.False(inspect.CanRead);
+        string report = inspect.ReportText();
+        Assert.Contains($"Found:     {Lost}", report);
+        Assert.DoesNotContain("Status:", report); // "Ready to test" is no longer true
+        Assert.DoesNotContain(Text.NoProblemsFound, report);
+        Assert.DoesNotContain("could be read", report);
+    }
+
+    [Fact]
+    public async Task Back_from_the_confirmation_returns_to_the_same_Inspect_with_what_it_read()
+    {
+        var main = await OpenAppAsync();
+        var inspect = ReadFirstVolume(main, Drive());
+        await EmitAsync(new FilesMessage(new FileReadResult(900, 5_000_000_000, 0, [new UnreadableFile(@"DCIM\1.JPG", IsFolder: false, 23)])));
+        int updates = 0;
+        inspect.PropertyChanged += (_, _) => updates++;
+
+        inspect.TestCommand.Execute(null);
+        Assert.IsType<ConfirmViewModel>(main.Current).BackCommand.Execute(null);
+
+        Assert.Same(inspect, main.Current);
+        Assert.Equal(1, updates);
+        Assert.False(inspect.NoProblemsFound);
+        Assert.Single(inspect.UnreadableFiles);
+    }
+
+    public static TheoryData<Exception> ExportFailures => [new System.Runtime.InteropServices.COMException("OpenClipboard Failed"), new Win32Exception(5), new IOException("The disk is full.")];
+
+    [Theory]
+    [MemberData(nameof(ExportFailures))]
+    public async Task A_report_that_cant_be_copied_or_saved_says_so_and_nothing_escapes(Exception failure)
+    {
+        var main = await OpenAppAsync(new FailingFiles(failure));
+        main.ShowInspect(Drive());
+        var inspect = Assert.IsType<InspectViewModel>(main.Current);
+        main.ShowResult(Drive(), TestOutcome.From(Result(Passed)));
+        var result = Assert.IsType<ResultViewModel>(main.Current);
+
+        // An exception that escapes these ends the app, and here it fails the test.
+        inspect.CopyCommand.Execute(null);
+        result.CopyCommand.Execute(null);
+        Assert.Equal("The report couldn't be copied: another program may be using the clipboard. Try again.", inspect.ExportMessage);
+        Assert.Equal(inspect.ExportMessage, result.ExportMessage);
+
+        inspect.SaveCommand.Execute(null);
+        result.SaveCommand.Execute(null);
+        Assert.Equal(Text.SaveFailed(failure.Message), inspect.ExportMessage);
+        Assert.Equal(Text.SaveFailed(failure.Message), result.ExportMessage);
+    }
+
+    [Fact]
+    public async Task A_failing_drive_with_files_is_told_to_copy_them_first_not_to_run_the_Full_test()
+    {
+        var main = await OpenAppAsync();
+        InspectViewModel Inspect(ScannedDevice drive)
+        {
+            main.ShowInspect(drive);
+            return Assert.IsType<InspectViewModel>(main.Current);
+        }
+        var holdsFiles = EligibilityTests.SanDisk(volumes: EligibilityTests.Ventoy(free: 10_000_000_000));
+
+        var healthy = Inspect(Drive(disk: holdsFiles));
+        Assert.True(healthy.ShowHoldsFilesAdvice);
+        Assert.False(healthy.ShowCopyFirstAdvice);
+        var failing = Inspect(Drive(disk: holdsFiles, events: [BadBlock]));
+        Assert.True(failing.ShowCopyFirstAdvice);
+        Assert.False(failing.ShowHoldsFilesAdvice); // one notice, not two
+        Assert.True(failing.CanTest);
+        Assert.True(Inspect(Drive(events: [BadBlock])).ShowCopyFirstAdvice); // however few files it holds
+
+        Assert.False(Inspect(Drive(eventsRead: false)).ShowCopyFirstAdvice); // the PC's own log, not the drive
+        Assert.False(Inspect(Drive(disk: EligibilityTests.SanDisk(media: false))).ShowCopyFirstAdvice);
+        Assert.False(Inspect(Drive(disk: EligibilityTests.SanDisk(writeProtected: true))).ShowCopyFirstAdvice); // it can't be tested anyway
+    }
+
+    [Fact]
+    public async Task Inspects_advice_stays_while_a_read_runs_and_changes_with_what_it_finds()
+    {
+        var main = await OpenAppAsync();
+        var inspect = ReadFirstVolume(main, Drive(disk: EligibilityTests.SanDisk(volumes: EligibilityTests.Ventoy(free: 10_000_000_000))));
+        Assert.True(inspect.ShowHoldsFilesAdvice);
+
+        await EmitAsync(new FilesMessage(new FileReadResult(9, 900, 0, [new UnreadableFile(@"DCIM\1.JPG", IsFolder: false, 23)])));
+        Assert.True(inspect.ShowCopyFirstAdvice);
+        Assert.False(inspect.ShowHoldsFilesAdvice);
+
+        inspect.Volumes[0].ReadCommand.Execute(null);
+        Assert.True(inspect.IsReading);
+        Assert.True(inspect.ShowCopyFirstAdvice);
+        await EmitAsync(new FilesMessage(new FileReadResult(3, 300, 0, [], DriveLost: true)));
+        Assert.True(inspect.ShowCopyFirstAdvice);
+    }
+
     /// <summary>A clock that moves only when told to, with no timer: the tests run the watchdog with <see cref="Coordinator.Tick"/>.</summary>
     sealed class TestClock : TimeProvider
     {
@@ -615,6 +942,14 @@ public sealed class CoordinatorTests : IAsyncLifetime
         public Task CopyAsync(string text) => Task.CompletedTask;
 
         public Task<string?> SaveAsync(string suggestedName, string text) => Task.FromResult<string?>(null);
+    }
+
+    /// <summary>A clipboard and a save dialog that fail.</summary>
+    sealed class FailingFiles(Exception failure) : IUserFiles
+    {
+        public Task CopyAsync(string text) => Task.FromException(failure);
+
+        public Task<string?> SaveAsync(string suggestedName, string text) => Task.FromException<string?>(failure);
     }
 
     /// <summary>A worker the test speaks for.</summary>

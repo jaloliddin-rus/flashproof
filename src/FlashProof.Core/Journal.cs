@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -87,10 +88,36 @@ public sealed class SpeedSummary
 /// <summary>Saves and loads journals so that a crash at any moment leaves the last saved version intact.</summary>
 public static class JournalStore
 {
+    /// <summary>
+    /// How long a failed save is tried again. A virus scanner or backup that has the journal open keeps it from being
+    /// replaced, usually only for a moment, and a test that ran for hours shouldn't end for that.
+    /// </summary>
+    static readonly TimeSpan RetryFor = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan RetryEvery = TimeSpan.FromMilliseconds(100);
+
     /// <summary>Writes to a temporary file, flushes it to disk, then renames it over the journal.</summary>
+    /// <exception cref="IOException">It still failed after 3 s.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same.</exception>
     public static void Save(string path, Journal journal)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        long start = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                Write(path, journal);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && Stopwatch.GetElapsedTime(start) < RetryFor)
+            {
+                Thread.Sleep(RetryEvery);
+            }
+        }
+    }
+
+    static void Write(string path, Journal journal)
+    {
         string temp = path + ".tmp";
         using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
         {

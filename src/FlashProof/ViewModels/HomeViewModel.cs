@@ -52,7 +52,7 @@ public sealed partial class DeviceCard
     public DeviceCard(ScannedDevice device, Action inspect, Action test)
     {
         Name = DisplayName(device);
-        (Status, Advice) = Text.DeviceStatus(device.Status);
+        (Status, Advice) = Text.DeviceStatus(device.Status, device.TestFolders);
         if (device.Failure is { } failure)
             Advice = $"{Advice} ({failure})";
         if (device.Report?.Disk is { MediaPresent: true } disk)
@@ -66,8 +66,7 @@ public sealed partial class DeviceCard
     public DeviceCard(ProblemDevice device)
     {
         Name = Clean(device.Name);
-        Status = Text.StatusNotWorking;
-        Advice = $"{Text.Explanation(Core.Verdict.DetectedButNotWorking)} {Text.ProblemCode(device.ProblemCode)}";
+        (Status, Advice) = Text.ProblemDeviceStatus(device.ProblemCode);
     }
 
     public string Name { get; }

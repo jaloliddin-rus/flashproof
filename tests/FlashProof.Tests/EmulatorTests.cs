@@ -178,21 +178,39 @@ public class EmulatorTests
     }
 
     [Fact]
-    public async Task Wraparound_fake_whose_real_flash_is_filled_by_files_never_gets_capacity_confirmed()
+    public async Task Wraparound_fake_whose_real_flash_is_filled_by_files_is_data_errors()
     {
         // The test space all maps onto the real flash that the user's file occupies, so every record reads back
-        // correctly. File mode can't tell this drive from a genuine one; what it must not do is confirm the capacity.
-        // The user's file is destroyed, which is why the app asks for a backup first (design §5.3).
+        // correctly. Only that file, read before and after the test, tells this drive from a genuine one: the test
+        // destroyed it, which is why the app asks for a backup first (design §5.3).
         using var host = new HostFolder();
         var device = new SimulatedDevice(64 * MiB) { Flash = FlashKind.Wraparound, RealCapacity = 32 * MiB };
         var original = device.AddExistingFile("movie.mkv", 63 * MiB / 2, seed: 7);
 
         var result = await RunAsync(device, host);
 
-        Assert.Equal(Verdict.PassedCapacityNotChecked, result.Verdict.Verdict);
+        Assert.Equal(Verdict.DataErrors, result.Verdict.Verdict);
         Assert.Equal(CapacityResult.NotChecked, result.Verdict.Capacity);
-        Assert.True(result.Verdict.Coverage < 0.5);
+        Assert.Equal(0, result.Evidence.Counts.NotOk);
+        Assert.True(result.Evidence.ExistingFilesChanged);
         Assert.NotEqual(original, await device.ReadFileFromDiskAsync("movie.mkv"));
+    }
+
+    [Fact]
+    public async Task Nearly_full_fake_is_data_errors_even_when_the_test_overwrites_under_1_percent_of_its_files()
+    {
+        for (ulong seed = 1; seed <= 8; seed++)
+        {
+            using var host = new HostFolder();
+            var device = new SimulatedDevice(64 * MiB) { Flash = FlashKind.Wraparound, RealCapacity = 32 * MiB };
+            var options = Harness.Small with { MinimumFreeSpace = 0 };
+            device.AddExistingFile("movie.mkv", device.FreeSpace - options.ReserveBytes - MiB / 2, seed: 7);
+
+            var result = await FullTestRunner.RunAsync(device, Harness.Request(device, host) with { Seed = seed }, options);
+
+            Assert.True(result.Evidence.VerifiedBytes < 0.01 * device.DiskSize);
+            Assert.True(result.Verdict.Verdict == Verdict.DataErrors, $"seed {seed}: {result.Verdict.Verdict}");
+        }
     }
 
     [Fact]
@@ -444,6 +462,334 @@ public class EmulatorTests
         Assert.Equal(0, device.BytesWritten);
     }
 
+    // ---- The PC gets in the way
+
+    [Fact]
+    public async Task A_PC_that_refuses_the_test_folder_cant_test_the_drive()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB) { CreationDenied = true };
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(Verdict.CantTest, result.Verdict.Verdict);
+        Assert.Equal(CantTestReason.BlockedByPc, result.Verdict.CantTestReason);
+        Assert.Equal(5, Assert.Single(result.Evidence.Errors).NativeCode);
+        Assert.Equal(0, device.BytesWritten);
+        Assert.False(result.TestFilesKept);
+    }
+
+    [Fact]
+    public async Task A_program_that_holds_a_test_file_open_blocks_the_test_but_isnt_the_drives_fault()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        var observer = new Observer { OnProgress = (phase, _, _) => { if (phase == TestPhase.EarlyCheck) device.OpenErrors[FirstTestFile] = SimulatedDevice.InUse; } };
+
+        var result = await FullTestRunner.RunAsync(device, Request(device, host), Small, observer: observer);
+
+        Assert.Equal(CantTestReason.BlockedByPc, result.Verdict.CantTestReason);
+        Assert.True(result.TestFilesKept);
+    }
+
+    [Fact]
+    public async Task A_program_that_holds_a_test_file_open_at_the_end_only_keeps_it_from_being_deleted()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        var observer = new Observer { OnProgress = (phase, done, total) => { if (phase == TestPhase.Verify && done == total) device.OpenErrors[FirstTestFile] = SimulatedDevice.InUse; } };
+
+        var result = await FullTestRunner.RunAsync(device, Request(device, host), Small, observer: observer);
+
+        Assert.Equal(Verdict.PassedCapacityConfirmed, result.Verdict.Verdict);
+        Assert.True(result.TestFilesKept);
+    }
+
+    static readonly string FirstTestFile = Path.Combine("FlashProof-test", "fill_0001.bin");
+
+    /// <summary>
+    /// Another program opens the journal at a moment of the test, so that it can't be replaced; it lets go once the test
+    /// has ended, before the last save, or else keeps it open until disposed.
+    /// </summary>
+    sealed class JournalReader(string path, Func<TestPhase, long, long, bool> opensAt, bool closesAtTheEnd = false) : IFullTestObserver, IDisposable
+    {
+        FileStream? open;
+
+        public void Progress(TestPhase phase, long done, long total)
+        {
+            if (open is null && opensAt(phase, done, total))
+                open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        public void Slice(TestPhase phase, SpeedSlice slice)
+        {
+        }
+
+        public InterruptReason? StopReason
+        {
+            get
+            {
+                if (closesAtTheEnd)
+                    Dispose();
+                return null;
+            }
+        }
+
+        public void Dispose() => open?.Dispose();
+    }
+
+    [Fact]
+    public async Task A_finished_test_keeps_its_result_when_its_record_cant_be_saved()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        using var reader = new JournalReader(host.JournalPath, (phase, done, total) => phase == TestPhase.Verify && done == total);
+
+        var result = await FullTestRunner.RunAsync(device, Request(device, host), Small, observer: reader);
+
+        Assert.Equal(Verdict.PassedCapacityConfirmed, result.Verdict.Verdict);
+        Assert.False(result.TestFilesKept);
+        Assert.Empty(device.FileNames);
+        Assert.Equal(JournalStatus.Running, JournalStore.Load(host.JournalPath).Status);
+    }
+
+    [Fact]
+    public async Task A_record_that_cant_be_saved_mid_test_interrupts_it_and_lists_only_the_files_it_made()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        // The next save after an early check is the one that lists a new file before it's made.
+        int early = 0;
+        using var reader = new JournalReader(host.JournalPath, (phase, done, _) => phase == TestPhase.EarlyCheck && done == 0 && ++early == 2, closesAtTheEnd: true);
+
+        var result = await FullTestRunner.RunAsync(device, Request(device, host), Small, observer: reader);
+
+        Assert.Equal(Verdict.Interrupted, result.Verdict.Verdict);
+        Assert.Equal(InterruptReason.RecordNotSaved, result.Verdict.InterruptReason);
+        Assert.True(result.TestFilesKept);
+        var journal = JournalStore.Load(host.JournalPath);
+        Assert.Equal(JournalStatus.Finished, journal.Status);
+        Assert.Equal(2, journal.Files.Count);
+        Assert.Equal(device.FileNames.Order(), journal.Files.Select(f => f.Name));
+    }
+
+    [Fact]
+    public async Task A_record_that_cant_be_saved_at_the_start_interrupts_the_test_before_anything_is_written()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        Directory.CreateDirectory(host.Path);
+        string notAFolder = Path.Combine(host.Path, "file");
+        File.WriteAllText(notAFolder, "");
+
+        var result = await FullTestRunner.RunAsync(device, Request(device, host) with { JournalPath = Path.Combine(notAFolder, "journal.json") }, Small);
+
+        Assert.Equal(InterruptReason.RecordNotSaved, result.Verdict.InterruptReason);
+        Assert.Equal(64 * MiB, result.Evidence.DiskSize);
+        Assert.False(result.TestFilesKept);
+        Assert.Empty(device.FolderNames);
+        Assert.Equal(0, device.BytesWritten);
+    }
+
+    // ---- The user's files, before and after
+
+    [Fact]
+    public async Task Genuine_drive_with_files_of_every_size_passes()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        foreach (int size in new[] { 0, 1, 4095, 4096, 4097, 8192, 100_000, 1_500_001 })
+            device.AddExistingFile($"{size}.bin", size, seed: size);
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(Verdict.PassedCapacityConfirmed, result.Verdict.Verdict);
+        Assert.False(result.Evidence.ExistingFilesChanged);
+    }
+
+    /// <summary>Runs the test on a genuine drive with one 3 MiB file of the user's, to which something happens once reading back starts.</summary>
+    static async Task<TestResult> WithAFileAsync(Action<SimulatedDevice> duringTheTest)
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        device.AddExistingFile("notes.docx", 3 * MiB, seed: 3);
+        bool done = false;
+        var observer = new Observer
+        {
+            OnProgress = (phase, _, _) =>
+            {
+                if (phase == TestPhase.Verify && !done)
+                {
+                    done = true;
+                    duringTheTest(device);
+                }
+            },
+        };
+        var result = await FullTestRunner.RunAsync(device, Request(device, host), Small, observer: observer);
+        Assert.True(done);
+        return result;
+    }
+
+    [Fact]
+    public async Task A_file_the_user_changes_deletes_or_opens_during_the_test_is_no_alarm()
+    {
+        var changed = await WithAFileAsync(device => device.EditFile("notes.docx", seed: 4));
+        var deleted = await WithAFileAsync(device => device.DeleteFile("notes.docx"));
+        var opened = await WithAFileAsync(device => device.OpenErrors["notes.docx"] = SimulatedDevice.InUse);
+
+        Assert.Equal(Verdict.PassedCapacityNotChecked, changed.Verdict.Verdict);
+        Assert.Equal(Verdict.PassedCapacityNotChecked, deleted.Verdict.Verdict);
+        Assert.Equal(Verdict.PassedCapacityNotChecked, opened.Verdict.Verdict);
+    }
+
+    static readonly DiskRange UsersFile = new(512 << 10, 3 * MiB); // the first file is at the start of the data area
+
+    [Fact]
+    public async Task A_file_that_can_no_longer_be_read_after_the_test_is_data_errors()
+    {
+        var result = await WithAFileAsync(device => device.UnreadableRanges.Add(UsersFile));
+
+        Assert.True(result.Evidence.ExistingFilesChanged);
+        Assert.Equal(Verdict.DataErrors, result.Verdict.Verdict);
+    }
+
+    [Fact]
+    public async Task A_file_that_cant_be_read_before_the_test_is_data_errors_and_nothing_is_written()
+    {
+        // The drive already loses what it holds. A pass would hide that, and hours of writing could make it worse.
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        device.AddExistingFile("damaged.docx", 3 * MiB);
+        device.UnreadableRanges.Add(UsersFile);
+        long before = device.BytesWritten;
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(Verdict.DataErrors, result.Verdict.Verdict);
+        var error = Assert.Single(result.Evidence.Errors);
+        Assert.Equal((TestPhase.ExistingFiles, 23), (error.Phase, error.NativeCode));
+        Assert.Equal(before, device.BytesWritten);
+        Assert.Empty(device.FolderNames);
+        Assert.False(result.TestFilesKept);
+    }
+
+    [Theory]
+    [InlineData(IoErrorKind.AccessBlocked, 32)]       // another program is using it
+    [InlineData(IoErrorKind.FileSystemCorrupt, 1392)] // its folder entry is damaged, as after pulling a drive out
+    [InlineData(IoErrorKind.Other, 3)]                // it was moved just now
+    public async Task A_file_that_cant_be_opened_before_the_test_is_left_out(IoErrorKind kind, int code)
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        device.AddExistingFile("notes.docx", 3 * MiB);
+        device.OpenErrors["notes.docx"] = new StorageIoException(kind, code, "not opened");
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(Verdict.PassedCapacityNotChecked, result.Verdict.Verdict);
+        Assert.Empty(result.Evidence.Errors);
+    }
+
+    [Fact]
+    public async Task A_drive_pulled_out_while_its_files_are_compared_didnt_change_them()
+    {
+        // Windows can answer for the file first ("path not found"), and only then for the drive.
+        var result = await WithAFileAsync(device => device.Opening = path =>
+        {
+            if (path != "notes.docx")
+                return;
+            device.Unplug();
+            throw new StorageIoException(IoErrorKind.Other, 3, "The system cannot find the path specified.");
+        });
+
+        Assert.False(result.Evidence.ExistingFilesChanged);
+        Assert.Equal(Verdict.ConnectionProblemSuspected, result.Verdict.Verdict);
+    }
+
+    [Fact]
+    public async Task A_drive_that_stops_answering_while_its_files_are_compared_is_a_connection_problem()
+    {
+        var result = await WithAFileAsync(device => device.OpenErrors["notes.docx"] =
+            new StorageIoException(IoErrorKind.DeviceRemoved, 121, "The semaphore timeout period has expired."));
+
+        Assert.Equal(Verdict.ConnectionProblemSuspected, result.Verdict.Verdict);
+        Assert.Equal(result.Evidence.WrittenBytes, result.Evidence.VerifiedBytes);
+        Assert.False(result.Evidence.ExistingFilesChanged);
+    }
+
+    [Fact]
+    public async Task The_users_data_never_reaches_the_journal()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        var diary = device.AddExistingFile("diary.txt", 100 * 4096, seed: 3);
+
+        await RunAsync(device, host);
+
+        string journal = File.ReadAllText(host.JournalPath).Replace(@"\u002B", "+"); // JSON may escape Base64's '+'
+        Assert.DoesNotContain("diary", journal);
+        for (int block = 0; block < diary.Length; block += 4096)
+            Assert.DoesNotContain(Convert.ToBase64String(diary, block, 30), journal);
+    }
+
+    [Fact]
+    public async Task At_most_20_000_files_are_looked_at()
+    {
+        using var host = new HostFolder();
+        int listed = 0;
+        var device = new SimulatedDevice(64 * MiB) { Listing = () => listed++ };
+        for (int i = 0; i < 20_100; i++)
+            device.AddExistingFile($"{i}.txt", 0);
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(20_000, listed);
+        Assert.Equal(Verdict.PassedCapacityConfirmed, result.Verdict.Verdict);
+    }
+
+    [Theory]
+    [InlineData(IoErrorKind.FileSystemCorrupt, 1392, Verdict.PassedCapacityNotChecked)]
+    [InlineData(IoErrorKind.DeviceRemoved, 1167, Verdict.ConnectionProblemSuspected)]
+    public async Task An_error_while_listing_files_ends_the_test_only_if_the_drive_is_gone(IoErrorKind kind, int code, Verdict verdict)
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB) { Listing = () => throw new StorageIoException(kind, code, "") };
+        device.AddExistingFile("notes.docx", 4 * MiB);
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(verdict, result.Verdict.Verdict);
+    }
+
+    [Fact]
+    public async Task Stop_while_listing_files_ends_the_test_before_anything_is_written()
+    {
+        using var host = new HostFolder();
+        using var cts = new CancellationTokenSource();
+        var device = new SimulatedDevice(64 * MiB) { Listing = cts.Cancel };
+        device.AddExistingFile("notes.docx", 4 * MiB);
+
+        var result = await RunAsync(device, host, ct: cts.Token);
+
+        Assert.Equal(InterruptReason.Cancelled, result.Verdict.InterruptReason);
+        Assert.Empty(device.FolderNames);
+    }
+
+    [Fact]
+    public async Task Card_swapped_while_its_files_are_listed_gets_no_writes()
+    {
+        using var host = new HostFolder();
+        var device = new SimulatedDevice(64 * MiB);
+        device.Listing = device.SwapCard;
+        device.AddExistingFile("notes.docx", 4 * MiB);
+
+        var result = await RunAsync(device, host);
+
+        Assert.Equal(InterruptReason.DeviceChanged, result.Verdict.InterruptReason);
+        Assert.Equal(0, device.BytesWritten);
+        Assert.Empty(device.FolderNames);
+    }
+
     // ---- Following a test (design §7)
 
     sealed class Observer : IFullTestObserver
@@ -451,8 +797,13 @@ public class EmulatorTests
         public List<(TestPhase Phase, long Done, long Total)> Steps { get; } = [];
         public List<(TestPhase Phase, SpeedSlice Slice)> Slices { get; } = [];
         public InterruptReason? StopReason { get; set; }
+        public Action<TestPhase, long, long>? OnProgress { get; init; }
 
-        public void Progress(TestPhase phase, long done, long total) => Steps.Add((phase, done, total));
+        public void Progress(TestPhase phase, long done, long total)
+        {
+            Steps.Add((phase, done, total));
+            OnProgress?.Invoke(phase, done, total);
+        }
 
         public void Slice(TestPhase phase, SpeedSlice slice) => Slices.Add((phase, slice));
     }

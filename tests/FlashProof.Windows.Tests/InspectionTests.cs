@@ -36,6 +36,7 @@ public class InspectionTests
         { DiskEventKind.RetriedIo, DiskEventMatch.ThisPlugIn },
         { DiskEventKind.RetriedIo, DiskEventMatch.EarlierSameDiskNumber },
         { DiskEventKind.UasReset, DiskEventMatch.UasDriver },
+        { DiskEventKind.FailedIo, DiskEventMatch.EarlierSameDiskNumber },
     };
 
     [Theory]
@@ -131,5 +132,87 @@ public class InspectionTests
 
         Assert.Null(report.Status);
         Assert.Equal([InspectProblem.VolumeLargerThanDisk], report.Problems);
+    }
+
+    [Fact]
+    public void A_drive_lost_while_reading_is_a_problem_even_if_every_file_read_so_far_was_fine()
+    {
+        var report = Inspection.WithFiles(Inspection.Report(SanDisk(), Pc, []), Pc, new FileReadResult(10, 1 << 20, 0, [], DriveLost: true));
+
+        Assert.Equal([InspectProblem.DriveLost], report.Problems);
+        Assert.False(report.NoProblemsFound);
+    }
+
+    [Fact]
+    public async Task Reading_a_volume_that_is_gone_reports_a_lost_drive_and_no_unreadable_folder()
+    {
+        // No volume has this GUID, and Windows answers for it as for a drive that was pulled out: "path not found".
+        var result = await Inspection.ReadAllFilesAsync(@"\\?\Volume{5b0f7c1e-3d2a-4e6b-9c58-0a1b2c3d4e5f}\", null, CancellationToken.None);
+
+        Assert.True(result.DriveLost);
+        Assert.Empty(result.Unreadable);
+        Assert.Equal(0, result.FilesRead);
+    }
+
+    [Fact]
+    public async Task A_file_another_program_has_locked_is_skipped_not_unreadable()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "FlashProofTests", Guid.NewGuid().ToString("N")) + @"\";
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllBytes(root + "mail.pst", new byte[5000]);
+            using var other = new FileStream(root + "mail.pst", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            other.Lock(0, 5000);
+
+            var result = await Inspection.ReadAllFilesAsync(root, () => false, null, CancellationToken.None);
+
+            Assert.Empty(result.Unreadable);
+            Assert.Equal((0, 1), (result.FilesRead, result.Skipped));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(1167, true)]  // the device is not connected
+    [InlineData(23, false)]   // a bad block
+    [InlineData(121, false)]  // a time-out: one slow spot must not end the read as "the drive disappeared"
+    [InlineData(1460, false)]
+    public void Only_an_error_that_says_so_means_the_drive_is_lost_while_it_still_answers(int error, bool lost)
+    {
+        Assert.Equal(lost, Inspection.IsLost(error, isGone: () => false));
+        Assert.True(Inspection.IsLost(error, isGone: () => true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Files_that_fail_are_unreadable_only_while_the_drive_is_still_there(bool gone)
+    {
+        // The two files after the first one vanish while it's read, so opening them fails with a plain "not found" error, as on a lost drive.
+        string root = Path.Combine(Path.GetTempPath(), "FlashProofTests", Guid.NewGuid().ToString("N")) + @"\";
+        Directory.CreateDirectory(root);
+        try
+        {
+            foreach (string name in new[] { "1.jpg", "2.jpg", "3.jpg" })
+                File.WriteAllBytes(root + name, new byte[1000]);
+
+            var result = await Inspection.ReadAllFilesAsync(root, () => gone, _ =>
+            {
+                File.Delete(root + "2.jpg");
+                File.Delete(root + "3.jpg");
+            }, CancellationToken.None);
+
+            Assert.Equal(gone, result.DriveLost);
+            Assert.Equal((1, 1000L, 0), (result.FilesRead, result.BytesRead, result.Skipped));
+            Assert.Equal(gone ? [] : ["2.jpg", "3.jpg"], result.Unreadable.Select(f => f.Path));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

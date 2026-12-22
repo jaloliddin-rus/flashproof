@@ -216,6 +216,41 @@ public class DiskStructuresTests
             Assert.Throws<ArgumentException>(() => WindowsTestVolume.PathInside(Root, path));
     }
 
+    [Fact]
+    public void Existing_files_are_listed_without_Windows_own()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "FlashProofTests", Guid.NewGuid().ToString("N")) + @"\";
+        var at = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        void Add(string path, int size, FileAttributes attributes = FileAttributes.Normal)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(root + path)!);
+            File.WriteAllBytes(root + path, new byte[size]);
+            File.SetLastWriteTimeUtc(root + path, at);
+            File.SetAttributes(root + path, attributes);
+        }
+        try
+        {
+            Add("notes.txt", 3);
+            Add(@"Photos\2026\cat.jpg", 5000, FileAttributes.Hidden | FileAttributes.ReadOnly);
+            Add(@"Photos\desktop.ini", 100, FileAttributes.System);
+            Add(@"System Volume Information\IndexerVolumeGuid", 76);
+            Add(@"$RECYCLE.BIN\S-1-5-21\$R1.txt", 5000);
+
+            var files = WindowsTestVolume.ExistingFilesIn(root).OrderBy(f => f.Path).ToList();
+
+            Assert.Equal([new ExistingFile("notes.txt", 3, at), new ExistingFile(@"Photos\2026\cat.jpg", 5000, at)], files);
+            Assert.Equal(files, files.Select(f => WindowsTestVolume.Describe(root, f.Path)));
+            Assert.Null(WindowsTestVolume.Describe(root, "gone.txt"));
+            Assert.Null(WindowsTestVolume.Describe(root, @"gone\gone.txt"));
+            Assert.Throws<StorageIoException>(() => WindowsTestVolume.ExistingFilesIn(root + @"gone\").Count());
+        }
+        finally
+        {
+            File.SetAttributes(root + @"Photos\2026\cat.jpg", FileAttributes.Normal);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(@"\\?\Volume{0f0e0d0c-0000-4000-8000-000000000001}\", true)]
     [InlineData(@"\\?\Volume{0f0e0d0c-0000-4000-8000-000000000001}", false)]

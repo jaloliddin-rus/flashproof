@@ -39,14 +39,22 @@ public static class Eligibility
             return CantTest(CantTestReason.VolumeSpansDisks);
         if (volume.Offset + volume.Length > disk.Size)
             return CantTest(CantTestReason.VolumeLargerThanDisk);
-        if (volume.BitLocker)
+        if (volume.BitLocker || volume.Error == Native.FveLockedVolume)
             return CantTest(CantTestReason.BitLockerLocked);
+        if (CouldNotRead(volume))
+            return CantTest(CantTestReason.CouldNotRead);
         if (!IsSupported(volume.FileSystem))
             return CantTest(CantTestReason.NoFileSystem);
         if (volume.FreeBytes < MinimumFreeSpace)
             return CantTest(CantTestReason.NotEnoughFreeSpace);
         return null;
     }
+
+    /// <summary>
+    /// Windows failed to read the file system or its free space. Unlike "no file system it knows", that says nothing
+    /// about the format: the drive may be healthy and full of files, so it must never be called unformatted or full.
+    /// </summary>
+    public static bool CouldNotRead(VolumeInfo volume) => volume.Error is not (0 or Native.ErrorUnrecognizedVolume);
 
     static bool HoldsSystemFiles(VolumeInfo volume, SystemFacts system) =>
         string.Equals(volume.DeviceName, system.SystemPartitionDevice, StringComparison.OrdinalIgnoreCase)

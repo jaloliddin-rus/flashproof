@@ -52,7 +52,7 @@ public sealed class WorkerTests : IAsyncLifetime
     public async Task Scan_sends_the_devices_with_their_Inspect_reports()
     {
         var report = Inspection.Report(EligibilityTests.SanDisk(), EligibilityTests.Pc, []);
-        devices.ScanResult = new DevicesMessage([new ScannedDevice(report.Disk.Device, null, report, devices.Drive.ReadIdentity(), null)],
+        devices.ScanResult = new DevicesMessage([new ScannedDevice(report.Disk.Device, null, report, devices.Drive.ReadIdentity(), null, ["FlashProof-a"])],
             [new ProblemDevice(@"USB\VID_05DC&PID_A838\X", "Lexar", 43)]);
 
         input.Send(new ScanCommand());
@@ -63,6 +63,7 @@ public sealed class WorkerTests : IAsyncLifetime
         Assert.True(device.Report?.NoProblemsFound);
         Assert.Equal("Ventoy", device.Report?.Disk.Volumes[0].Label);
         Assert.Equal(devices.Drive.ReadIdentity(), device.Identity); // survives the JSON round trip, so the app can send it back
+        Assert.Equal(["FlashProof-a"], device.TestFolders);
         Assert.Equal(43, Assert.Single(message.ProblemDevices).ProblemCode);
     }
 
@@ -210,6 +211,60 @@ public sealed class WorkerTests : IAsyncLifetime
         await devices.WaitForAwakeAsync(false);
     }
 
+    [Fact]
+    public async Task Retries_Windows_logged_during_a_passed_test_make_it_a_connection_problem()
+    {
+        devices.RetriedIoAnswer = 3;
+
+        input.Send(new StartCommand(Spec()));
+        var message = await output.Next<ResultMessage>();
+
+        Assert.Equal(Verdict.ConnectionProblemSuspected, message.Result.Verdict.Verdict);
+        Assert.Equal(3, message.Result.Evidence.RetriedIo);
+        Assert.Equal((FakeDevices.DriveId, message.Result.StartedAt, message.Result.FinishedAt), Assert.Single(devices.RetriedIoAsked));
+        var saved = JournalStore.Load(message.JournalPath).Result;
+        Assert.Equal(Verdict.ConnectionProblemSuspected, saved?.Verdict.Verdict);
+        Assert.Equal(3, saved?.Evidence.RetriedIo);
+    }
+
+    [Fact]
+    public async Task Retries_arent_looked_up_after_a_test_that_didnt_pass()
+    {
+        devices.Drive = new SimulatedDevice(64 * MiB) { Flash = FlashKind.Wraparound, RealCapacity = 16 * MiB };
+        devices.RetriedIoAnswer = 3;
+
+        input.Send(new StartCommand(Spec()));
+        var message = await output.Next<ResultMessage>();
+
+        Assert.Equal(Verdict.FakeCapacity, message.Result.Verdict.Verdict);
+        Assert.Empty(devices.RetriedIoAsked);
+    }
+
+    [Fact]
+    public async Task A_result_decided_again_is_sent_even_if_the_journal_cant_take_it()
+    {
+        devices.Drive = new SimulatedDevice(64 * MiB) { VolumeLostAfterBytesWritten = 20 * MiB };
+        devices.LayoutChangedAnswer = true;
+        FileStream? reader = null; // another program opens the journal once the test itself has ended
+        devices.AskedForLayout = () => reader = new FileStream(Path.Combine(devices.SessionsFolder, "session-1", "journal.json"),
+            FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+        input.Send(new StartCommand(Spec()));
+        var message = await output.Next<ResultMessage>();
+        reader?.Dispose();
+
+        Assert.NotNull(reader);
+        Assert.Equal(Verdict.DataErrors, message.Result.Verdict.Verdict);
+    }
+
+    [Fact]
+    public void A_journal_that_cant_be_read_back_after_a_replug_doesnt_lose_the_result()
+    {
+        var result = new TestResult { SessionId = "s", Verdict = new VerdictResult(Verdict.DataErrors, CapacityResult.NotChecked, 0), Evidence = { Replugged = true } };
+
+        Assert.Null(Worker.LastIdentity(Spec(), result, Path.Combine(devices.SessionsFolder, "gone", "journal.json")));
+    }
+
     // ---- Unplug and replug before verifying (design §6.2 step 7)
 
     StartSpec ReplugSpec() => Spec() with { ReplugBeforeVerify = true };
@@ -234,6 +289,22 @@ public sealed class WorkerTests : IAsyncLifetime
         Assert.True(result.Result.Evidence.Replugged);
         Assert.Equal(written, devices.Drive.BytesWritten); // verification only read
         Assert.Equal(1, devices.Ejects);
+    }
+
+    [Fact]
+    public async Task Retries_while_writing_still_count_after_a_replug()
+    {
+        // Once it's plugged in again, Windows' earlier events no longer say for certain which drive they were about.
+        devices.RetriedIoAnswer = 3;
+        input.Send(new StartCommand(ReplugSpec()));
+        Assert.Equal(ReplugStep.ReadyToEject, (await output.Next<ReplugMessage>()).Step);
+        devices.RetriedIoAnswer = 0;
+        devices.Unplug();
+        devices.PlugIn();
+        var message = await output.Next<ResultMessage>();
+
+        Assert.Equal(Verdict.ConnectionProblemSuspected, message.Result.Verdict.Verdict);
+        Assert.Equal(3, message.Result.Evidence.RetriedIo);
     }
 
     [Fact]

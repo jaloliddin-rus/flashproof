@@ -25,8 +25,17 @@ public partial class MainWindow : Window, IUserFiles
 
     public async Task CopyAsync(string text)
     {
-        if (Clipboard is { } clipboard)
-            await clipboard.SetTextAsync(text);
+        if (Clipboard is not { } clipboard)
+            return;
+        await clipboard.SetTextAsync(text);
+        try
+        {
+            await clipboard.FlushAsync(); // Windows keeps the text itself, so it can still be pasted after FlashProof closes
+        }
+        catch (Exception)
+        {
+            // the text was copied; it only won't outlive the app
+        }
     }
 
     /// <summary>Saves where the user chooses, as UTF-8 text.</summary>

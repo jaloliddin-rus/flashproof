@@ -38,8 +38,12 @@ public sealed class ResultsPageTests
         yield return Text.ConnectionLost(lost, stayedPluggedIn: true)!;
         yield return Text.ConnectionLost(lost, stayedPluggedIn: false)!;
         yield return Text.LayoutChanged;
+        yield return Text.ExistingFileUnreadable;
+        yield return Text.ExistingFilesChanged;
+        yield return Text.RetriedIo(2).Replace("2", "*N*");
         yield return Text.DidYouUnplugIt;
         yield return Text.FilesKept("*session*");
+        yield return Text.FilesMayRemain("*session*");
         yield return Text.ConfirmReplugHint;
         yield return Text.Replug(new ReplugMessage(ReplugStep.NotThisTest), "*the drive*");
 
@@ -47,6 +51,14 @@ public sealed class ResultsPageTests
         yield return Text.StatusNotWorking;
         yield return Text.StatusNotSupported;
         yield return Text.StatusCantTest;
+        foreach (int problem in new[] { 47, 22 }) // ejected, turned off
+        {
+            var (status, advice) = Text.ProblemDeviceStatus(problem);
+            yield return status;
+            yield return advice;
+        }
+        yield return Text.EarlierTestFiles(["*name*"])!;
+        yield return Text.EarlierTestFiles(["a", "b"])!.Replace("2 folders", "*N* folders");
 
         yield return Text.NoProblemsFound;
         yield return Text.NotAHealthPass;
@@ -61,6 +73,7 @@ public sealed class ResultsPageTests
         yield return Text.EventCaveat(new DiskEvent(DiskEventKind.UasReset, now, null, DiskEventMatch.UasDriver));
         yield return Text.ReadAllFilesHint;
         yield return Text.HoldsFilesAdvice;
+        yield return Text.CopyFirstAdvice;
 
         yield return Text.UnitsExplained;
         yield return Text.Usb2Note(new SpeedSummary { AverageRead = 30e6 })!;

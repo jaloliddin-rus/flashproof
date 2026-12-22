@@ -29,12 +29,13 @@ public static class Text
     public const string HomeTitle = "Your drives and cards";
     public const string Refresh = "Refresh";
     public const string Scanning = "Looking for drives and cards…";
-    public const string NoDrives = "No USB drives or memory cards found. Plug one in, then press Refresh.";
+    public const string NoDrives = "No USB drives or memory cards found. Plug one in, then press Refresh. For a card in a laptop's own slot, use a USB card reader: some built-in slots aren't found yet.";
     public const string HomeHint = "Inspect only reads. The Full test writes to the free space, then checks every byte.";
 
     public const string StatusReady = "Ready to test";
     public const string StatusNoCard = "No card";
     public const string StatusNotWorking = "Not working";
+    public const string StatusEjected = "Ejected";
     public const string StatusNotSupported = "Not supported";
     public const string StatusCantTest = "Can't test";
     public const string StatusWriteProtected = "Write protected";
@@ -104,17 +105,50 @@ public static class Text
         _ => (Title(status.Verdict), Explanation(status.Verdict)),
     };
 
+    /// <summary>The same, with the files an earlier test left. When the drive is too full to test, those are what to delete, not the user's own files.</summary>
+    /// <param name="testFolders"><see cref="ScannedDevice.TestFolders"/>.</param>
+    public static (string Status, string Advice) DeviceStatus(VerdictResult? status, IReadOnlyList<string>? testFolders)
+    {
+        var (title, advice) = DeviceStatus(status);
+        bool full = status?.CantTestReason == CantTestReason.NotEnoughFreeSpace;
+        if (EarlierTestFiles(testFolders) is not { } files || (status is not null && !full)) // a write-protected drive's can't be deleted
+            return (title, advice);
+        if (full)
+            advice = TooFull;
+        return (title, $"{advice} {files}".TrimStart());
+    }
+
+    /// <summary>For a USB device that can't be used, by its problem code in Device Manager: 47 is ejected and 22 is turned off, neither a fault.</summary>
+    public static (string Status, string Advice) ProblemDeviceStatus(int code) => code switch
+    {
+        47 => (StatusEjected, "Windows has ejected it. Unplug it, or plug it back in to use it."),
+        22 => (StatusNotWorking, "It's turned off in Windows. Turn it on in Device Manager, then press Refresh."),
+        _ => (StatusNotWorking, $"{Explanation(Verdict.DetectedButNotWorking)} {ProblemCode(code)}"),
+    };
+
+    /// <summary>What an earlier test left on the drive because it stopped or found a problem (design §5.3); null if nothing.</summary>
+    public static string? EarlierTestFiles(IReadOnlyList<string>? folders) => folders switch
+    {
+        null or [] => null,
+        [var folder] => $"An earlier test left its files on this drive, in the folder {folder}. Delete that folder to free its space, then press Refresh in the list of drives.",
+        _ => $"Earlier tests left their files on this drive, in {folders.Count} folders whose names start with FlashProof-. Delete those folders to free their space, then press Refresh in the list of drives.",
+    };
+
+    static string TooFull => $"Less than {Bytes(Eligibility.MinimumFreeSpace)} is free.";
+
     public static string CantTestText(CantTestReason? reason) => reason switch
     {
-        CantTestReason.NotEnoughFreeSpace => $"Less than {Bytes(Eligibility.MinimumFreeSpace)} is free. Copy some files off to make room, then test again.",
+        CantTestReason.NotEnoughFreeSpace => $"{TooFull} Copy some files off to make room, then test again.",
         CantTestReason.VolumeLargerThanDisk => "A partition on it is bigger than the drive itself: a sign of a fake drive or a damaged format. Copy off anything important.",
-        CantTestReason.NoFileSystem => "It isn't formatted as FAT32, exFAT or NTFS, or Windows can't read its format. Formatting it in Windows fixes that, but erases it.",
+        CantTestReason.NoFileSystem => "It isn't formatted as FAT32, exFAT or NTFS, or Windows can't read its format. If it opens in File Explorer and holds files you need, copy them off first. If it doesn't open, don't format it: try a file-recovery program or service first. If you don't need the files, format it in Windows (this erases it), then test it.",
         CantTestReason.BitLockerLocked => "It's encrypted with BitLocker and locked. Unlock it in File Explorer, then test again.",
         CantTestReason.ExternalSsdOrHardDrive => "External SSDs and hard drives aren't supported in this version.",
         CantTestReason.EmbeddedStorage => "Built-in storage (eMMC) isn't supported.",
         CantTestReason.UnsupportedDevice => "This kind of device isn't supported.",
         CantTestReason.HoldsSystemFiles => "It holds files that Windows or FlashProof needs while running, so FlashProof won't write to it.",
         CantTestReason.VolumeSpansDisks => "Its volume spans more than one disk, which FlashProof can't test.",
+        CantTestReason.BlockedByPc => "Windows or another program on this PC stopped FlashProof from using the drive. That doesn't mean the drive is faulty. Close other programs that use it, or try another PC, then test again.",
+        CantTestReason.CouldNotRead => "Windows couldn't read this drive just now. Unplug it, plug it back in, then press Refresh. If it still says this and you need the files on it, don't format it: try a file-recovery program or service first.",
         _ => "It can't be tested.",
     };
 
@@ -154,12 +188,15 @@ public static class Text
     public static string Explanation(VerdictResult v, TestEvidence e, bool stayedPluggedIn = false) => v.Verdict switch
     {
         Verdict.ConnectionProblemSuspected when ConnectionLost(e, stayedPluggedIn) is { } what => $"{what} {Explanation(v.Verdict)}",
+        Verdict.ConnectionProblemSuspected when e.RetriedIo > 0 => $"{RetriedIo(e.RetriedIo)} {Explanation(v.Verdict)}",
         Verdict.DataErrors when e.LayoutChanged => $"{LayoutChanged} {Explanation(v.Verdict)}",
+        Verdict.DataErrors when e.ExistingFilesChanged => $"{ExistingFilesChanged} {Explanation(v.Verdict)}",
+        Verdict.DataErrors when e.Errors.Any(x => x.Phase == TestPhase.ExistingFiles) => $"{ExistingFileUnreadable} {Explanation(v.Verdict)}",
         Verdict.PassedCapacityConfirmed => "The drive worked correctly today and its full capacity is real. Keep backups.",
         Verdict.PassedCapacityNotChecked =>
             $"The {Bytes(e.VerifiedBytes)} tested worked correctly today. Only {Percent(v.Coverage)} of the drive was tested, so its real capacity wasn't checked. To check it, copy your files off, delete them, and test again.",
         Verdict.FakeCapacity =>
-            $"Only about {Bytes(v.RealCapacityBytes ?? 0)} of the claimed {Bytes(e.DiskSize)} actually stores data. Return it if you can. Don't trust a smaller partition as a fix.",
+            $"Only about {Bytes(v.RealCapacityBytes ?? 0)} of the claimed {Bytes(e.DiskSize)} actually stores data. Files on it may be damaged or missing, so use your backup, and don't replace it with copies from this drive. No backup? Copy off what you need and check that the copies open. Then return it if you can. Don't trust a smaller partition as a fix.",
         Verdict.CantTest => CantTestText(v.CantTestReason),
         Verdict.Interrupted => $"{Explanation(Verdict.Interrupted)} {InterruptText(v.InterruptReason)}",
         _ => Explanation(v.Verdict),
@@ -188,6 +225,19 @@ public static class Text
     public const string LayoutChanged =
         "While writing, the drive damaged its own file system: its partition table or volume ID changed, though it stayed plugged in. Fake and failing drives do this.";
 
+    /// <summary>Said before the advice of Data errors when the drive couldn't read a file it already held (<see cref="TestPhase.ExistingFiles"/>).</summary>
+    public const string ExistingFileUnreadable = "A file that was already on the drive couldn't be read, so the test stopped before writing anything.";
+
+    /// <summary>Said before the advice of Data errors when the test overwrote the user's files (<see cref="TestEvidence.ExistingFilesChanged"/>).</summary>
+    public const string ExistingFilesChanged =
+        "Files that were already on the drive changed while the test was writing. Fake drives do this: new data overwrites older files. " +
+        "Some of your files on it may now be damaged, so use your backup, and don't replace it with copies from this drive.";
+
+    /// <summary>Said before the advice of Connection problem suspected when only Windows' retries stand in the way of a pass (<see cref="TestEvidence.RetriedIo"/>).</summary>
+    public static string RetriedIo(int count) =>
+        $"Everything read back correctly, but Windows had to retry {(count == 1 ? "1 read or write" : string.Format(Numbers, "{0:N0} reads or writes", count))} during the test. " +
+        "This can be the USB port, a hub or cable, or the drive itself.";
+
     public static string InterruptText(InterruptReason? reason) => reason switch
     {
         InterruptReason.Cancelled => "The test was stopped.",
@@ -195,6 +245,7 @@ public static class Text
         InterruptReason.UserUnplugged => "The drive was removed during the test.",
         InterruptReason.PcSlept => "The PC went to sleep during the test.",
         InterruptReason.AppClosed => "FlashProof was closed during the test.",
+        InterruptReason.RecordNotSaved => "FlashProof couldn't save the test's record on this PC. Another program may be using it, or the PC's disk may be full.",
         _ => "The test stopped unexpectedly.",
     };
 
@@ -206,6 +257,7 @@ public static class Text
     {
         Verdict.PassedCapacityConfirmed or Verdict.PassedCapacityNotChecked => $"Passed. All {Bytes(e.VerifiedBytes)} tested worked correctly today.",
         Verdict.FakeCapacity or Verdict.NotStoringData or Verdict.DataErrors => $"Failed: {Title(v.Verdict).ToLowerInvariant()}.",
+        Verdict.ConnectionProblemSuspected when e.RetriedIo > 0 => "Everything read back correctly, but it isn't counted as a pass because of the retries.",
         _ => "No result.",
     };
 
@@ -216,6 +268,7 @@ public static class Text
         Core.CapacityResult.Fake => $"Fake: only about {Bytes(v.RealCapacityBytes ?? 0)} of {Bytes(e.DiskSize)} is real.",
         _ when v.Verdict == Verdict.PassedCapacityNotChecked =>
             $"Not checked: {Percent(v.Coverage)} of the drive was tested, and the check needs about {Percent(VerdictEngine.CapacityCoverage)}.",
+        _ when v.Verdict == Verdict.ConnectionProblemSuspected && e.RetriedIo > 0 && v.Coverage >= VerdictEngine.CapacityCoverage => "Not confirmed, because of the retries.",
         _ => "Not checked.",
     };
 
@@ -241,11 +294,16 @@ public static class Text
     public const string HoldsFilesAdvice =
         "This drive holds files. Copy them off before the Full test: writing to a fake drive can damage them, and only an empty drive gets its capacity checked.";
 
+    /// <summary>Said instead of <see cref="HoldsFilesAdvice"/> when Inspect found problems with the drive.</summary>
+    public const string CopyFirstAdvice =
+        "If you need the files on this drive, copy them off first. Don't run the Full test before that: it writes to the drive, which can make things worse.";
+
     public static string Problem(InspectProblem problem) => problem switch
     {
         InspectProblem.WriteProtected => "The drive refuses writes.",
         InspectProblem.VolumeLargerThanDisk => "A partition is bigger than the drive itself: a sign of a fake drive or a damaged format.",
         InspectProblem.RecentDiskErrors => "Windows logged disk errors for this drive in the last 24 hours.",
+        InspectProblem.DriveLost => "The drive disappeared while its files were being read. Plug it back in, go back to your drives, and try again.",
         _ => "Some files couldn't be read.",
     };
 
@@ -264,8 +322,9 @@ public static class Text
     {
         string where = v.Letters.Count > 0 ? string.Join(" ", v.Letters) : $"({NoLetter})";
         string name = v.Label.Length > 0 ? $"{where} {v.Label}" : where;
-        string fileSystem = v.FileSystem.Length > 0 ? v.FileSystem : "no file system";
-        return $"{name} · {fileSystem} · {Bytes(v.Length)}, {Bytes(v.FreeBytes)} free";
+        string fileSystem = v.FileSystem.Length > 0 ? v.FileSystem : Eligibility.CouldNotRead(v) ? "couldn't be read" : "no file system";
+        string free = Eligibility.CouldNotRead(v) ? "" : $", {Bytes(v.FreeBytes)} free";
+        return $"{name} · {fileSystem} · {Bytes(v.Length)}{free}";
     }
 
     public static string EventKind(DiskEventKind kind) => kind switch
@@ -273,6 +332,7 @@ public static class Text
         DiskEventKind.BadBlock => "Bad block",
         DiskEventKind.ControllerError => "Controller error",
         DiskEventKind.RetriedIo => "A read or write had to be retried",
+        DiskEventKind.FailedIo => "A read or write failed",
         DiskEventKind.SurpriseRemoval => "Unplugged without ejecting first (not an error)",
         _ => "The drive stopped responding and was reset",
     };
@@ -296,10 +356,12 @@ public static class Text
 
     public static string FilesResult(FileReadResult r)
     {
+        string lost = r.DriveLost ? Problem(InspectProblem.DriveLost) : "";
         if (r.FilesRead + r.Skipped + r.Unreadable.Count == 0)
-            return "There are no files on it to read.";
+            return r.DriveLost ? lost : "There are no files on it to read.";
         string read = r.FilesRead == 1 ? $"Read 1 file ({Bytes(r.BytesRead)})." : string.Format(Numbers, "Read {0:N0} files ({1}).", r.FilesRead, Bytes(r.BytesRead));
         string unreadable = r.Unreadable.Count > 0 ? string.Format(Numbers, " {0:N0} couldn't be read:", r.Unreadable.Count)
+            : r.DriveLost ? ""
             : r.FilesRead == 1 ? " It could be read."
             : r.FilesRead > 1 ? " All of them could be read." : "";
         string skipped = r.Skipped switch
@@ -308,19 +370,24 @@ public static class Text
             1 => " 1 was skipped because Windows wouldn't open it (in use, or access denied).",
             _ => string.Format(Numbers, " {0:N0} were skipped because Windows wouldn't open them (in use, or access denied).", r.Skipped),
         };
-        return read + unreadable + skipped;
+        // The list of files comes right after "couldn't be read:".
+        return (r.Unreadable.Count > 0 ? $"{lost} {read}{skipped}{unreadable}" : $"{lost} {read}{unreadable}{skipped}").TrimStart();
     }
 
     public static string Unreadable(UnreadableFile f) => $"{f.Path}{(f.IsFolder ? " (folder)" : "")}: Windows error {f.Error}";
 
+    public const string StoppingRead = "Stopping the read…";
     public const string ReadStopped = "The read was stopped.";
+
+    /// <summary>A stuck drive during a read-back: nothing was written, so no writes can be lost.</summary>
+    public static string StuckReading(string name) => $"The drive {name} is stuck. Unplug it.";
 
     // ---- The confirmation screen (design §5.3, §6.2 step 1) ----
     public const string ConfirmTitle = "Before the Full test";
     public const string ConfirmBackedUp = "My files on this drive are backed up";
     public const string StartTest = "Start the Full test";
-    public const string FakeDamageWarning = "If this drive is fake, writing to it can damage the files already on it.";
-    public const string StayPluggedIn = "Leave the drive plugged in until the test ends. FlashProof keeps the PC awake meanwhile.";
+    public const string FakeDamageWarning = "If this drive is fake or failing, writing to it can damage the files on it. The test also overwrites the free space, so deleted files can't be recovered afterwards.";
+    public const string StayPluggedIn = "Leave the drive plugged in until the test ends. FlashProof keeps the PC awake meanwhile, but closing a laptop's lid can still stop the test.";
     public const string ConfirmReplug = "Unplug and replug before verifying (optional)";
     public const string ConfirmReplugHint =
         "Stronger proof: some fake drives keep the newest data in a small memory that empties when they're unplugged. When writing ends, FlashProof asks you to unplug the drive and plug it back in, so stay near the PC.";
@@ -334,7 +401,8 @@ public static class Text
     }
 
     public static string WhatIsWritten(VolumeInfo volume) =>
-        $"FlashProof will fill the free space on {(volume.Letters.Count > 0 ? volume.Letters[0] : "the drive")} with test files in a folder of its own, read them all back, then delete them. Your existing files are kept.";
+        $"FlashProof will fill the free space on {(volume.Letters.Count > 0 ? volume.Letters[0] : "the drive")} with test files in a folder of its own, and read them all back. " +
+        "If the drive passes, it deletes them. If the test stops or finds a problem, they stay on the drive for you to delete. Your existing files are kept.";
 
     /// <summary>The scope (design §6.2 step 1): "Will test 52.4 GB, which is 85% of the drive. …".</summary>
     public static string Scope(long plannedBytes, long diskSize)
@@ -343,7 +411,7 @@ public static class Text
         string will = $"Will test {Bytes(plannedBytes)}, which is {Percent(coverage)} of the drive.";
         return coverage >= VerdictEngine.CapacityCoverage
             ? $"{will} That's enough to check its capacity too."
-            : $"{will} The capacity check needs about {Percent(VerdictEngine.CapacityCoverage)}: copy files off to include it.";
+            : $"{will} The capacity check needs about {Percent(VerdictEngine.CapacityCoverage)}: free up more space to include it.";
     }
 
     public static string TimeRange(TimeSpan fastest, TimeSpan slowest) =>
@@ -388,10 +456,11 @@ public static class Text
     public const string Slow = "The drive is responding slowly. FlashProof is still waiting for it.";
     public const string NotResponding = "The drive isn't responding.";
     public const string Stopping = "Stopping the test…";
-    public const string StopConfirm = "Stop the test? You'll get no result from this run.";
+    public const string StopConfirm = "Stop the test? You'll get no result from this run, and the test files stay on the drive for you to delete.";
     public const string StopYes = "Yes, stop it";
     public const string StopNo = "No, keep testing";
-    public const string CloseConfirm = "Close FlashProof? This stops the test, and you'll get no result from this run.";
+    public const string CloseConfirm =
+        "Close FlashProof? This stops the test. You'll get no result from this run, and the test files stay on the drive, in a folder whose name starts with FlashProof-.";
     public const string CloseYes = "Yes, stop and close";
 
     public static string Stuck(string name) => $"The drive {name} is stuck. Unplug it; pending writes may be lost.";
@@ -432,7 +501,7 @@ public static class Text
     /// <summary>The tested share and the untested margin; the margin is explained only when the test filled all the free space.</summary>
     public static string Tested(TestEvidence e, double coverage)
     {
-        string why = e.FillEnd is FillEnd.PlanReached or FillEnd.DiskFull ? ", used by the file system and existing files" : "";
+        string why = e.FillEnd is FillEnd.PlanReached or FillEnd.DiskFull && e.VerifiedBytes >= e.WrittenBytes ? ", used by the file system and existing files" : "";
         return $"{Bytes(e.VerifiedBytes)} of the drive's {Bytes(e.DiskSize)} ({Percent(coverage)}). Not tested: {Bytes(Math.Max(0, e.DiskSize - e.VerifiedBytes))}{why}.";
     }
 
@@ -440,8 +509,12 @@ public static class Text
 
     /// <param name="layoutChanged">The drive damaged its own file system (<see cref="TestEvidence.LayoutChanged"/>), so the folder may be out of reach.</param>
     public static string FilesKept(string sessionId, bool layoutChanged = false) => layoutChanged
-        ? $"The test files are still on the drive, in the folder FlashProof-{sessionId}, but the drive's damaged file system may not let you reach them. Formatting the drive removes them."
-        : $"The test files are still on the drive, in the folder FlashProof-{sessionId}. Delete that folder when you no longer need it.";
+        ? $"The test files are still on the drive, in the folder FlashProof-{sessionId}, but the drive's damaged file system may not let you reach them. If you need any files from this drive, don't format it: try a file-recovery program or service first."
+        : $"The test files are still on the drive, in the folder FlashProof-{sessionId}. Delete that folder before you test again.";
+
+    /// <summary>The test ended without a result, so nobody knows whether it had written files or deleted them.</summary>
+    public static string FilesMayRemain(string sessionId) =>
+        $"Test files may still be on the drive, in the folder FlashProof-{sessionId}. If you find that folder, delete it before you test again.";
 
     public static string? FilesKeptOrNull(TestResult r) => r.TestFilesKept ? FilesKept(r.SessionId, r.Evidence.LayoutChanged) : null;
 
@@ -450,6 +523,7 @@ public static class Text
     public const string SaveReport = "Save report…";
     public const string IncludeSerials = "Include serial numbers";
     public const string Copied = "Copied.";
+    public const string CopyFailed = "The report couldn't be copied: another program may be using the clipboard. Try again.";
     public const string SerialHidden = "serial hidden";
     public const string ReportFileName = "FlashProof report";
 

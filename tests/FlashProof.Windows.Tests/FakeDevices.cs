@@ -80,7 +80,26 @@ internal sealed class FakeDevices : IWorkerDevices, IDisposable
     /// <summary>What <see cref="LayoutChanged"/> answers: whether the drive overwrote its own partition table or volume ID.</summary>
     public bool LayoutChangedAnswer { get; set; }
 
-    public bool LayoutChanged(VolumeIdentity identity) => LayoutChangedAnswer;
+    /// <summary>Runs when the worker asks for <see cref="LayoutChanged"/>, which is after the runner's last save of the journal.</summary>
+    public Action? AskedForLayout { get; set; }
+
+    public bool LayoutChanged(VolumeIdentity identity)
+    {
+        AskedForLayout?.Invoke();
+        return LayoutChangedAnswer;
+    }
+
+    /// <summary>What <see cref="RetriedIo"/> answers.</summary>
+    public int RetriedIoAnswer { get; set; }
+
+    /// <summary>What the worker asked about, for each call.</summary>
+    public List<(string DeviceInstanceId, DateTimeOffset From, DateTimeOffset To)> RetriedIoAsked { get; } = [];
+
+    public int RetriedIo(string deviceInstanceId, DateTimeOffset from, DateTimeOffset to)
+    {
+        RetriedIoAsked.Add((deviceInstanceId, from, to));
+        return RetriedIoAnswer;
+    }
 
     public IReadOnlyList<PluggedDisk> PluggedDisks()
     {

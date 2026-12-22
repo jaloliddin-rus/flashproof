@@ -39,6 +39,13 @@ public sealed class MainViewModel : ViewModel
 
     public void ShowInspect(ScannedDevice device) => Current = new InspectViewModel(this, device);
 
+    /// <summary>Back to an Inspect screen the user left for the confirmation, with what it read.</summary>
+    public void ReturnTo(InspectViewModel inspect)
+    {
+        Current = inspect;
+        inspect.Update(); // it got no changes while another screen showed
+    }
+
     /// <param name="back">Where Back leads: the screen the user came from.</param>
     public void ShowConfirm(ScannedDevice device, Action back) => Current = new ConfirmViewModel(this, device, back);
 

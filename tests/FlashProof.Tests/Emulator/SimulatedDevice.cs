@@ -105,6 +105,22 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
     /// <summary>Free space the file system reports beyond what really fits.</summary>
     public long ExtraReportedFreeSpace { get; init; }
 
+    /// <summary>The PC refuses to create anything on it (error 5), as security software on a work PC does.</summary>
+    public bool CreationDenied { get; init; }
+
+    /// <summary>Files that can't be opened or deleted, and the error for each, such as <see cref="InUse"/>.</summary>
+    public Dictionary<string, StorageIoException> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Another program holds the file open.</summary>
+    public static StorageIoException InUse =>
+        new(IoErrorKind.AccessBlocked, 32, "The process cannot access the file because it is being used by another process.");
+
+    /// <summary>Runs before a file is opened, with its path; it may throw.</summary>
+    public Action<string>? Opening { get; set; }
+
+    /// <summary>Runs before each file that <see cref="ExistingFiles"/> lists; it may throw.</summary>
+    public Action? Listing { get; set; }
+
     // ---- Observations
 
     public long BytesWritten { get; private set; }
@@ -129,10 +145,23 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         var file = new SimFile { Size = size };
         files[path] = file;
         Allocate(file, size);
-        var content = new byte[size];
+        return Fill(file, seed);
+    }
+
+    /// <summary>The user saves a file again, with other content of the same size.</summary>
+    public void EditFile(string path, int seed)
+    {
+        var file = files[path];
+        file.LastWriteUtc = file.LastWriteUtc.AddMinutes(1);
+        Fill(file, seed);
+    }
+
+    byte[] Fill(SimFile file, int seed)
+    {
+        var content = new byte[file.Size];
         new Random(seed).NextBytes(content);
         long done = 0;
-        foreach (var (disk, length) in Pieces(file, 0, size))
+        foreach (var (disk, length) in Pieces(file, 0, file.Size))
         {
             FlashWrite(disk, content.AsSpan((int)done, (int)length));
             done += length;
@@ -178,6 +207,9 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         cacheOrder.Clear();
     }
 
+    /// <summary>The same drive as opened anew after a replug: what was opened before stays unplugged.</summary>
+    public SimulatedDevice Reopened() => (SimulatedDevice)MemberwiseClone();
+
     /// <summary>Plugs it back in: Windows sees a new arrival, and the reader counts a media change.</summary>
     public void PlugIn()
     {
@@ -211,6 +243,8 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         BeginIo();
         if (IsWriteProtected)
             throw WriteProtectedError();
+        if (CreationDenied)
+            throw new StorageIoException(IoErrorKind.AccessBlocked, 5, "Access is denied.");
         folders.Add(path);
     }
 
@@ -232,12 +266,17 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         BeginIo();
         if (!files.TryGetValue(path, out var file))
             throw new StorageIoException(IoErrorKind.Other, 2, "The system cannot find the file specified.");
+        Opening?.Invoke(path);
+        if (OpenErrors.TryGetValue(path, out var error))
+            throw error;
         return new Handle(this, file, writable: false);
     }
 
     public void DeleteFile(string path)
     {
         BeginIo();
+        if (OpenErrors.TryGetValue(path, out var error))
+            throw error;
         if (!files.Remove(path, out var file))
             throw new StorageIoException(IoErrorKind.Other, 2, "The system cannot find the file specified.");
         foreach (var extent in file.Extents)
@@ -257,6 +296,23 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         if (files.Keys.Any(k => Path.GetDirectoryName(k) == path))
             throw new StorageIoException(IoErrorKind.Other, 145, "The directory is not empty.");
         folders.Remove(path);
+    }
+
+    public IEnumerable<ExistingFile> ExistingFiles()
+    {
+        BeginIo();
+        foreach (string path in files.Keys.ToList())
+        {
+            Listing?.Invoke();
+            var file = Describe(path)!;
+            yield return file with { LastWriteUtc = file.LastWriteUtc.AddSeconds(-1) }; // a folder's own record of its files can lag behind
+        }
+    }
+
+    public ExistingFile? Describe(string path)
+    {
+        BeginIo();
+        return files.TryGetValue(path, out var file) ? new ExistingFile(path, file.Size, file.LastWriteUtc) : null;
     }
 
     // ---- IBlockDevice
@@ -496,6 +552,7 @@ public sealed class SimulatedDevice : IBlockDevice, ITestVolume
         public List<FileExtent> Extents { get; } = [];
         public long Allocated { get; set; }
         public long Size { get; set; }
+        public DateTime LastWriteUtc { get; set; } = new(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
     }
 
     sealed class Handle(SimulatedDevice device, SimFile file, bool writable) : ITestFile

@@ -87,6 +87,16 @@ public sealed class FullTestRunner
     /// <summary>Smallest read of the early fake check: whole sectors even on a drive that under-reports its sector size.</summary>
     const int MinSampleBlock = 4096;
 
+    /// <summary>
+    /// The user's files are compared in blocks of this size, at most this many (design §6.2): enough to notice that
+    /// under 1% of them was overwritten.
+    /// </summary>
+    const int ExistingBlockSize = 4096;
+    const int ExistingBlocks = 512;
+
+    /// <summary>The most files looked at for those blocks, so a drive with a huge number of files doesn't hold up the start.</summary>
+    const int MaxExistingFiles = 20_000;
+
     readonly FullTestRequest request;
     readonly FullTestOptions options;
     readonly TimeProvider clock;
@@ -97,6 +107,10 @@ public sealed class FullTestRunner
     readonly SpeedMeter writeSpeed, readSpeed;
     readonly IFullTestObserver? observer;
     readonly IReplug? replug;
+
+    /// <summary>Blocks of the user's files as they were before the test. Their data: kept only here, never saved, sent or reported.</summary>
+    readonly List<(ExistingFile File, long Offset, byte[] Data)> existing = [];
+
     ITestVolume volume;
 
     /// <summary>What every identity check compares with: the confirmed identity, or the one read after a replug.</summary>
@@ -126,7 +140,7 @@ public sealed class FullTestRunner
     }
 
     /// <summary>
-    /// Runs the test and returns its result, which is also saved in the journal. Cancelling ends it as Interrupted,
+    /// Runs the test and returns its result, which is also saved in the journal if it can be. Cancelling ends it as Interrupted,
     /// unless the drive ignores cancellation: then the returned task never completes, and the worker must be killed
     /// (design §5.4). The journal then shows an unfinished session; see <see cref="ResultOf"/>.
     /// </summary>
@@ -147,16 +161,19 @@ public sealed class FullTestRunner
     async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var startedAt = clock.GetUtcNow();
-        SaveJournal();
         try
         {
+            evidence.DiskSize = volume.DiskSize;
+            SaveJournal();
             if (Preflight())
             {
+                await SampleExistingFilesAsync(ct);
                 await FillAsync(ct);
                 // Not after the early check found a fake: verifying confirms it, and a power cycle can't undo it.
                 if (replug is not null && evidence.FillEnd is FillEnd.PlanReached or FillEnd.DiskFull && evidence.WrittenBytes > 0)
                     await ReplugAsync(replug, ct);
                 await VerifyAsync(ct);
+                await CompareExistingFilesAsync(ct);
             }
         }
         catch (StopTest)
@@ -192,14 +209,20 @@ public sealed class FullTestRunner
         };
         journal.Result = result;
         journal.Status = JournalStatus.Finished;
-        SaveJournal();
+        try
+        {
+            JournalStore.Save(request.JournalPath, journal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // the test is over: its result counts, with or without its record
+        }
         return result;
     }
 
     bool Preflight()
     {
         CheckIdentity(force: true);
-        evidence.DiskSize = volume.DiskSize;
         if (volume.VolumeOffset + volume.VolumeSize > volume.DiskSize)
         {
             evidence.CantTest = CantTestReason.VolumeLargerThanDisk;
@@ -217,6 +240,114 @@ public sealed class FullTestRunner
         return true;
     }
 
+    /// <summary>
+    /// Reads small blocks of the files already on the drive, before anything is written. On a fake whose real memory
+    /// those files fill, the test overwrites them, and every record it wrote still reads back: only the files give it away.
+    /// </summary>
+    async Task SampleExistingFilesAsync(CancellationToken ct)
+    {
+        var files = new List<ExistingFile>();
+        try
+        {
+            foreach (var file in volume.ExistingFiles().Take(MaxExistingFiles))
+            {
+                ct.ThrowIfCancellationRequested();
+                files.Add(file);
+            }
+        }
+        catch (StorageIoException ex) when (ex.Kind != IoErrorKind.DeviceRemoved)
+        {
+            // the files listed so far will do
+        }
+
+        long blocks = files.Sum(f => f.Size / ExistingBlockSize); // whole ones, so none in a smaller file
+        int count = (int)Math.Min(ExistingBlocks, blocks);
+        using var buffer = new AlignedBuffer(ExistingBlockSize, Alignment);
+        int at = 0;
+        long before = 0; // blocks in the files before files[at]
+        for (int i = 0; i < count; i++)
+        {
+            // One block at random from each of equal parts of all the blocks, so bigger files get more of them.
+            long from = blocks * i / count, to = blocks * (i + 1) / count;
+            long index = from + (long)(SplitMix64.Next(ref sampleState) % (ulong)(to - from));
+            for (; index - before >= files[at].Size / ExistingBlockSize; at++)
+                before += files[at].Size / ExistingBlockSize;
+            long offset = (index - before) * ExistingBlockSize;
+            ct.ThrowIfCancellationRequested();
+            ExistingFile? file;
+            ITestFile opened;
+            try
+            {
+                // Its time is asked for as it will be after the test: the one from the listing can be out of date.
+                file = volume.Describe(files[at].Path);
+                if (file is null)
+                    continue;
+                opened = volume.OpenFile(file.Path);
+            }
+            catch (StorageIoException ex) when (ex.Kind != IoErrorKind.DeviceRemoved)
+            {
+                continue; // gone, in use, or damaged in its folder: it can't show what the test does
+            }
+            using (opened)
+            {
+                try
+                {
+                    // Any other read error ends the test before it writes: the drive can't read what it already holds.
+                    phase = TestPhase.ExistingFiles;
+                    if (await opened.ReadAsync(offset, buffer.Memory, ct) == ExistingBlockSize) // less if it just got shorter
+                        existing.Add((file, offset, buffer.GetSpan().ToArray()));
+                }
+                catch (StorageIoException ex) when (ex.Kind is IoErrorKind.AccessBlocked or IoErrorKind.FileSystemCorrupt)
+                {
+                }
+            }
+        }
+        phase = TestPhase.Preflight;
+        CheckIdentity(force: true); // that took a while, and nothing may be written to another card
+    }
+
+    /// <summary>
+    /// After a clean read-back, looks whether the blocks read before the test have changed. A file that is gone, or whose
+    /// size or time changed, was changed by the user or Windows, and says nothing about the drive.
+    /// </summary>
+    async Task CompareExistingFilesAsync(CancellationToken ct)
+    {
+        if (evidence.Counts.NotOk > 0 || evidence.EarlyCheckBadSamples > 0)
+            return;
+        using var buffer = new AlignedBuffer(ExistingBlockSize, Alignment);
+        bool unreadable = false;
+        foreach (var (file, offset, data) in existing)
+        {
+            try
+            {
+                if (volume.Describe(file.Path) != file)
+                    continue;
+                await ReadExistingAsync(file, offset, buffer.Memory, ct);
+                evidence.ExistingFilesChanged |= !buffer.GetSpan().SequenceEqual(data);
+            }
+            catch (StorageIoException ex) when (ex.Kind == IoErrorKind.AccessBlocked)
+            {
+                // another program is using the file
+            }
+            catch (StorageIoException ex) when (ex.Kind != IoErrorKind.DeviceRemoved)
+            {
+                unreadable = true;
+                break;
+            }
+        }
+        CheckIdentity(force: true); // a card swapped meanwhile has other files, and a drive that is leaving can't read any
+        evidence.ExistingFilesChanged |= unreadable; // a block that no longer reads has changed too
+    }
+
+    async Task ReadExistingAsync(ExistingFile existingFile, long offset, Memory<byte> block, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var file = volume.OpenFile(existingFile.Path);
+        int n = await file.ReadAsync(offset, block, ct);
+        if (n != block.Length)
+            throw ShortTransfer(n, block.Length);
+    }
+
     async Task FillAsync(CancellationToken ct)
     {
         phase = TestPhase.Write;
@@ -228,7 +359,15 @@ public sealed class FullTestRunner
             CheckIdentity(force: true);
             var entry = new TestFileEntry { Name = Path.Combine(folder, $"fill_{journal.Files.Count + 1:D4}.bin"), FirstRecordIndex = written / TestRecord.Size };
             journal.Files.Add(entry);
-            SaveJournal(); // listed before it exists, so a crash can't leave an unlisted file behind
+            try
+            {
+                SaveJournal(); // listed before it exists, so a crash can't leave an unlisted file behind
+            }
+            catch (StopTest)
+            {
+                journal.Files.Remove(entry); // it was never created
+                throw;
+            }
             phaseOffset = written;
 
             ITestFile file;
@@ -423,8 +562,8 @@ public sealed class FullTestRunner
             }
         }
         CheckIdentity(force: true);
+        // Not saved by itself: the last save follows within seconds, and a failed save here would throw away a finished test.
         journal.Checkpoints.Add(new Checkpoint(TestPhase.Verify, journal.Files.Count, evidence.VerifiedBytes, clock.GetUtcNow()));
-        SaveJournal();
     }
 
     void Classify(ReadOnlySpan<byte> actual, ReadOnlySpan<byte> expected, long firstIndex)
@@ -532,7 +671,19 @@ public sealed class FullTestRunner
 
     int Alignment => Math.Max(MinSampleBlock, volume.SectorSize);
 
-    void SaveJournal() => JournalStore.Save(request.JournalPath, journal);
+    /// <summary>Saves the journal, or ends the test: files on the drive that no record lists couldn't be cleaned up after a crash.</summary>
+    void SaveJournal()
+    {
+        try
+        {
+            JournalStore.Save(request.JournalPath, journal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            evidence.Interrupted = InterruptReason.RecordNotSaved;
+            throw new StopTest();
+        }
+    }
 
     static StorageIoException ShortTransfer(int done, int requested) =>
         new(IoErrorKind.Other, 0, $"The drive transferred {done} of {requested} bytes.");

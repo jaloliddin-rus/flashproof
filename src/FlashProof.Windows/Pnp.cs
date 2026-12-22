@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace FlashProof.Windows;
@@ -10,7 +11,7 @@ namespace FlashProof.Windows;
 internal static class Pnp
 {
     const uint MaxDeviceIdLength = 200;
-    const uint PropertyTypeString = 0x12, PropertyTypeFileTime = 0x10, PropertyTypeUInt32 = 0x7;
+    const uint PropertyTypeString = 0x12, PropertyTypeFileTime = 0x10, PropertyTypeUInt32 = 0x7, PropertyTypeStringList = 0x2012;
 
     /// <summary>The present interfaces of a class, optionally of one device only.</summary>
     public static IReadOnlyList<string> Interfaces(Guid interfaceClass, string? deviceId = null)
@@ -80,6 +81,9 @@ internal static class Pnp
 
     public static string? StringProperty(uint devInst, in Native.DevPropKey key) =>
         Property(devInst, key, PropertyTypeString) is { } bytes ? Encoding.Unicode.GetString(bytes).TrimEnd('\0') : null;
+
+    public static IReadOnlyList<string> StringListProperty(uint devInst, in Native.DevPropKey key) =>
+        Property(devInst, key, PropertyTypeStringList) is { } bytes ? SplitMultiString(MemoryMarshal.Cast<byte, char>(bytes)) : [];
 
     public static DateTimeOffset? FileTimeProperty(uint devInst, in Native.DevPropKey key) =>
         Property(devInst, key, PropertyTypeFileTime) is { Length: 8 } bytes ? DateTimeOffset.FromFileTime(BinaryPrimitives.ReadInt64LittleEndian(bytes)).ToUniversalTime() : null;

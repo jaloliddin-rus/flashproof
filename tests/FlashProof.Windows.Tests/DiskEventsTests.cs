@@ -10,6 +10,8 @@ public class DiskEventsTests(ITestOutputHelper output)
     // Real events from the development PC, with its name replaced.
     const string Retried = """<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='disk'/><EventID Qualifiers='32772'>153</EventID><Version>0</Version><Level>3</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-11-10T17:40:06.2677295Z'/><EventRecordID>57492</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='9436'/><Channel>System</Channel><Computer>TEST-PC</Computer><Security/></System><EventData><Data>\Device\Harddisk3\DR6</Data><Data>0x2</Data><Data>3</Data><Data>\Device\0000023e</Data><Binary>0F01040004002C00000000009900048000000000000000000000000000000000000000000000000000000928</Binary></EventData></Event>""";
     const string ControllerError = """<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='disk'/><EventID Qualifiers='49156'>11</EventID><Version>0</Version><Level>2</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-11-10T17:37:12.5493970Z'/><EventRecordID>57490</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='18176'/><Channel>System</Channel><Computer>TEST-PC</Computer><Security/></System><EventData><Data>\Device\Harddisk2\DR4</Data><Binary>0E03800001000000000000000B0004C0</Binary></EventData></Event>""";
+    /// <summary>A stick that lost its connection while a file on it was being deleted, 22 Dec 2026. Its binary data is cut short.</summary>
+    const string FailedWrite = """<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='disk'/><EventID Qualifiers='32772'>51</EventID><Version>0</Version><Level>3</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-12-22T12:21:22.6533521Z'/><EventRecordID>69469</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='30472'/><Channel>System</Channel><Computer>TEST-PC</Computer><Security/></System><EventData><Data>\Device\Harddisk2\DR4</Data><Binary>040180000100000000000000330004802D0100000E0000C0</Binary></EventData></Event>""";
     const string HyperV129 = """<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Hyper-V-Hypervisor' Guid='{52fc89f8-995e-434c-a91e-199986449890}'/><EventID>129</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000400000000000</Keywords><TimeCreated SystemTime='2026-10-14T09:48:43.7923974Z'/><EventRecordID>50205</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='8'/><Channel>System</Channel><Computer>TEST-PC</Computer><Security UserID='S-1-5-18'/></System><EventData><Data Name='HardwarePresent'>false</Data><Data Name='HardwareEnabled'>false</Data><Data Name='Policy'>0x0</Data></EventData></Event>""";
 
     static readonly DateTimeOffset At = new(2026, 11, 10, 17, 40, 6, TimeSpan.Zero);
@@ -54,10 +56,24 @@ public class DiskEventsTests(ITestOutputHelper output)
         Assert.Equal(DiskEventMatch.ThisPlugIn, DiskEvents.About(Disk(153), 2, At, onUas: false)?.Match);
     }
 
+    [Fact]
+    public void A_write_that_failed_as_the_drive_dropped_out_is_an_error_that_may_be_its()
+    {
+        // The stick was back 0.15 s later, so by its plug-in time the event came before it was plugged in.
+        var back = new DateTimeOffset(2026, 12, 22, 12, 21, 22, 803, TimeSpan.Zero);
+
+        var e = DiskEvents.About(DiskEvents.Parse(FailedWrite)!, 2, back, onUas: false);
+
+        Assert.Equal((DiskEventKind.FailedIo, DiskEventMatch.EarlierSameDiskNumber, true), (e?.Kind, e?.Match, e?.IsError));
+        Assert.Equal("A read or write failed", Text.EventKind(DiskEventKind.FailedIo));
+    }
+
     public static TheoryData<int, DiskEventKind, bool> Kinds => new()
     {
         { 7, DiskEventKind.BadBlock, true },
         { 11, DiskEventKind.ControllerError, true },
+        { 51, DiskEventKind.FailedIo, true },
+        { 154, DiskEventKind.FailedIo, true }, // a hardware error: Windows logs nothing else for it
         { 153, DiskEventKind.RetriedIo, true },
         { 157, DiskEventKind.SurpriseRemoval, false },
     };
@@ -75,7 +91,16 @@ public class DiskEventsTests(ITestOutputHelper output)
     [Fact]
     public void Other_disk_event_IDs_are_ignored()
     {
-        Assert.Null(DiskEvents.About(Disk(51), 2, null, onUas: false));
+        Assert.Null(DiskEvents.About(Disk(52), 2, null, onUas: false));
+    }
+
+    [Fact]
+    public void The_log_is_asked_for_every_disk_event_that_is_understood()
+    {
+        var understood = Enumerable.Range(0, 1000).Where(id => DiskEvents.About(Disk(id), 2, null, onUas: false) is not null).ToList();
+
+        Assert.Equal([7, 11, 51, 153, 154, 157], understood);
+        Assert.All(understood, id => Assert.Matches($@"EventID={id}\b", DiskEvents.Query(DiskEvents.Window)));
     }
 
     [Fact]
@@ -86,6 +111,22 @@ public class DiskEventsTests(ITestOutputHelper output)
         Assert.Null(DiskEvents.About(DiskEvents.Parse(HyperV129)!, 2, null, onUas: true));
         Assert.Equal(new DiskEvent(DiskEventKind.UasReset, At, null, DiskEventMatch.UasDriver), DiskEvents.About(uas, 2, null, onUas: true));
         Assert.Null(DiskEvents.About(uas, 2, null, onUas: false));
+    }
+
+    [Fact]
+    public void Only_the_retries_logged_for_this_disk_during_the_test_are_counted()
+    {
+        DateTimeOffset from = At.AddHours(-1), to = At.AddHours(1), arrival = At.AddDays(-1);
+        int Count(DateTimeOffset? pluggedIn, params LoggedEvent[] logged) => DiskEvents.RetriesDuring(logged, 2, pluggedIn, from, to);
+
+        Assert.Equal(1, DiskEvents.RetriesDuring([DiskEvents.Parse(Retried)!], 3, arrival, from, to));
+        Assert.Equal(3, Count(arrival, Disk(153), Disk(153, time: from), Disk(153, time: to)));
+        Assert.Equal(0, Count(arrival, Disk(153, time: from.AddSeconds(-1)), Disk(153, time: to.AddSeconds(1))));
+        Assert.Equal(0, Count(arrival, Disk(153, @"\Device\Harddisk21\DR4"), new LoggedEvent("uaspstor", 129, At, [@"\Device\RaidPort1"])));
+        Assert.Equal(0, Count(arrival, Disk(7), Disk(11), Disk(51), Disk(157)));
+        // Replugged during the test: until then the disk number may have been another drive's.
+        Assert.Equal(1, Count(At, Disk(153, time: At.AddSeconds(-1)), Disk(153)));
+        Assert.Equal(0, Count(null, Disk(153)));
     }
 
     // Real: the SanDisk ejected 3.5 s into a full test on 12 Nov 2026 (session e2e-20261112-012101). The test's start
@@ -215,7 +256,7 @@ public class DiskEventsTests(ITestOutputHelper output)
 
         Assert.NotNull(events);
         Assert.All(events, e => Assert.True(
-            (e.Provider.Equals("disk", StringComparison.OrdinalIgnoreCase) && e.Id is 7 or 11 or 153 or 157)
+            (e.Provider.Equals("disk", StringComparison.OrdinalIgnoreCase) && e.Id is 7 or 11 or 51 or 153 or 154 or 157)
             || (e.Provider.Equals("UASPStor", StringComparison.OrdinalIgnoreCase) && e.Id == 129), $"{e.Provider} {e.Id}"));
         Assert.All(events, e => Assert.True(e.Time > DateTimeOffset.UtcNow.AddDays(-60)));
         output.WriteLine($"{events.Count} events in 60 days: {string.Join(", ", events.GroupBy(e => $"{e.Provider} {e.Id}").Select(g => $"{g.Key} ×{g.Count()}"))}");

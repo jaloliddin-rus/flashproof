@@ -20,10 +20,17 @@ public class Win32ErrorsTests
         { 1110, IoErrorKind.DeviceRemoved },
         { 1006, IoErrorKind.DeviceRemoved },
         { 34, IoErrorKind.DeviceRemoved },
-        { 23, IoErrorKind.Other },  // CRC error: a read error, counted against the drive
-        { 5, IoErrorKind.Other },   // access denied: a Windows policy is checked separately (design §5.1)
-        { 31, IoErrorKind.Other },  // device not functioning
-        { 995, IoErrorKind.Other }, // aborted without our cancellation
+        { 121, IoErrorKind.DeviceRemoved },  // timeouts: a connection problem unless the drive changed (design §3)
+        { 1460, IoErrorKind.DeviceRemoved },
+        { 5, IoErrorKind.AccessBlocked },    // access denied: a Windows policy is checked separately (design §5.1)
+        { 32, IoErrorKind.AccessBlocked },
+        { 33, IoErrorKind.AccessBlocked },
+        { 225, IoErrorKind.AccessBlocked },  // an antivirus program blocked the file
+        { 226, IoErrorKind.AccessBlocked },
+        { 23, IoErrorKind.Other },   // CRC error: a read error, counted against the drive
+        { 31, IoErrorKind.Other },   // device not functioning
+        { 995, IoErrorKind.Other },  // aborted without our cancellation
+        { 1117, IoErrorKind.Other }, // I/O device error: bad flash gives it too
     };
 
     [Theory]

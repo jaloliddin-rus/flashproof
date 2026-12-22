@@ -123,6 +123,74 @@ public class VerdictEngineTests
     }
 
     [Fact]
+    public void A_test_the_PC_itself_blocked_says_nothing_about_the_drive()
+    {
+        var e = Clean();
+        e.VerifiedBytes -= TestRecord.Size;
+        e.Errors.Add(Error(IoErrorKind.AccessBlocked, 32));
+
+        var result = VerdictEngine.Decide(e);
+
+        Assert.Equal(Verdict.CantTest, result.Verdict);
+        Assert.Equal(CantTestReason.BlockedByPc, result.CantTestReason);
+        Assert.Equal(CapacityResult.NotChecked, result.Capacity);
+    }
+
+    public static TheoryData<string, Action<TestEvidence>, Verdict> BadEvidence => new()
+    {
+        { "a wrap size", e => e.WrapSize = 400 * TestRecord.Size, Verdict.FakeCapacity },
+        { "a boundary", e => e.Boundary = new Boundary(480 * TestRecord.Size, 480 * TestRecord.Size), Verdict.FakeCapacity },
+        { "a bad record", e => e.Counts.Garbage = 1, Verdict.DataErrors },
+        { "a bad early sample", e => e.EarlyCheckBadSamples = 1, Verdict.DataErrors },
+        { "a changed file", e => e.ExistingFilesChanged = true, Verdict.DataErrors },
+    };
+
+    [Theory]
+    [MemberData(nameof(BadEvidence))]
+    public void Bad_evidence_wins_over_a_blocked_PC_a_lost_drive_and_retries(string what, Action<TestEvidence> add, Verdict verdict)
+    {
+        var blocked = Clean();
+        blocked.Errors.Add(Error(IoErrorKind.AccessBlocked, 5));
+        add(blocked);
+        var retried = Clean();
+        retried.RetriedIo = 1;
+        add(retried);
+        var lost = Clean();
+        lost.Errors.Add(Error(IoErrorKind.DeviceRemoved, 121)); // a time-out, or the drive really dropped out
+        add(lost);
+
+        Assert.True(verdict == VerdictEngine.Decide(blocked).Verdict, what);
+        Assert.True(verdict == VerdictEngine.Decide(lost).Verdict, what);
+        Assert.True(verdict == VerdictEngine.Decide(retried).Verdict, what);
+    }
+
+    [Fact]
+    public void Files_the_test_overwrote_are_data_errors_though_every_record_was_right()
+    {
+        var e = Clean(records: 500);
+        e.ExistingFilesChanged = true;
+
+        var result = VerdictEngine.Decide(e);
+
+        Assert.Equal(Verdict.DataErrors, result.Verdict);
+        Assert.Equal(CapacityResult.NotChecked, result.Capacity);
+    }
+
+    [Theory]
+    [InlineData(980)] // would confirm the capacity
+    [InlineData(300)]
+    public void Retried_IO_turns_a_pass_into_a_connection_problem(long records)
+    {
+        var e = Clean(records);
+        e.RetriedIo = 1;
+
+        var result = VerdictEngine.Decide(e);
+
+        Assert.Equal(Verdict.ConnectionProblemSuspected, result.Verdict);
+        Assert.Equal(CapacityResult.NotChecked, result.Capacity);
+    }
+
+    [Fact]
     public void Unverified_data_is_not_a_pass()
     {
         var e = Clean();

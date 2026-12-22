@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using FlashProof.Core;
 using Microsoft.Win32.SafeHandles;
@@ -140,6 +141,66 @@ public sealed class WindowsTestVolume : ITestVolume, IDisposable
     {
         if (!Native.RemoveDirectory(FullPath(path)))
             throw Win32Errors.Last();
+    }
+
+    public IEnumerable<ExistingFile> ExistingFiles() => ExistingFilesIn(root);
+
+    public ExistingFile? Describe(string path) => Describe(root, path);
+
+    /// <summary>
+    /// The files under a folder, without system files, links, and what's in "System Volume Information" and "$RECYCLE.BIN".
+    /// Folders this user can't open are skipped. A name with ':', which other systems allow, can't be opened here.
+    /// </summary>
+    /// <param name="root">Ends with a backslash.</param>
+    internal static IEnumerable<ExistingFile> ExistingFilesIn(string root)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+        IEnumerator<ExistingFile>? files = null;
+        try
+        {
+            while (Next())
+                yield return files!.Current;
+        }
+        finally
+        {
+            files?.Dispose(); // it holds folders of the drive open
+        }
+
+        bool Next()
+        {
+            try
+            {
+                files ??= new FileSystemEnumerable<ExistingFile>(root, (ref FileSystemEntry e) => new ExistingFile(e.ToFullPath()[root.Length..], e.Length, e.LastWriteTimeUtc.UtcDateTime), options)
+                {
+                    ShouldIncludePredicate = (ref FileSystemEntry e) => !e.IsDirectory && (e.Attributes & FileAttributes.System) == 0 && !e.FileName.Contains(':'),
+                    ShouldRecursePredicate = (ref FileSystemEntry e) => !e.FileName.Contains(':')
+                        && !e.FileName.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase)
+                        && !e.FileName.Equals("$RECYCLE.BIN", StringComparison.OrdinalIgnoreCase),
+                }.GetEnumerator();
+                return files.MoveNext();
+            }
+            catch (Exception ex) when (Win32Errors.Translate(ex, CancellationToken.None) is { } error)
+            {
+                throw error;
+            }
+        }
+    }
+
+    internal static ExistingFile? Describe(string root, string path)
+    {
+        var file = new FileInfo(PathInside(root, path));
+        try
+        {
+            return new ExistingFile(path, file.Length, file.LastWriteTimeUtc);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (Win32Errors.Translate(ex, CancellationToken.None) is { } error)
+        {
+            throw error;
+        }
     }
 
     public void Dispose()

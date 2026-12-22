@@ -180,7 +180,7 @@ main.StartTest(fake, new StartSpec("20261114-104000-3c4d", fkCand.InstanceId, fk
 Pump(() => main.Current is TestViewModel);
 worker.Emit(new ResultMessage(fakeResult, "journal.json"));
 Pump(() => main.Current is ResultViewModel);
-Shot("result-fake", 1100, 508);
+Shot("result-fake", 1100, 530);
 
 sealed class StepClock(DateTimeOffset start) : TimeProvider
 {
