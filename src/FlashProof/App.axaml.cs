@@ -19,6 +19,8 @@ public partial class App : Application
             string exe = Environment.ProcessPath ?? throw new InvalidOperationException("The app's own path is unknown.");
             var coordinator = new Coordinator(() => WorkerProcess.Start(exe), TimeProvider.System, action => Dispatcher.UIThread.Post(action));
             var window = new MainWindow();
+            if ((window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary) is { } screen)
+                window.FitTo(screen.WorkingArea.Width / screen.Scaling, screen.WorkingArea.Height / screen.Scaling);
             var main = new MainViewModel(coordinator, TimeProvider.System, window);
             main.CloseConfirmed += window.Close;
             window.DataContext = main;

@@ -4,37 +4,45 @@
              xmlns:vm="using:FlashProof.ViewModels"
              x:Class="FlashProof.Views.ConfirmView"
              x:DataType="vm:ConfirmViewModel">
-  <ScrollViewer>
-    <StackPanel Classes="page">
-      <TextBlock Classes="h1" Text="{x:Static app:Text.ConfirmTitle}" />
-      <Border Classes="card">
-        <StackPanel Spacing="10">
-          <TextBlock Classes="h2" Text="{Binding DeviceLine}" />
-          <TextBlock Text="{Binding WhatIsWritten}" />
-          <TextBlock Text="{Binding Scope}" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding TimeRange}" />
-        </StackPanel>
-      </Border>
-      <Border Classes="notice" IsVisible="{Binding EarlierTestFiles, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-        <TextBlock Text="{Binding EarlierTestFiles}" />
-      </Border>
-      <Border Classes="notice">
-        <TextBlock FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.FakeDamageWarning}" /></TextBlock>
-      </Border>
-      <TextBlock Text="{x:Static app:Text.StayPluggedIn}" />
-      <CheckBox IsChecked="{Binding BackedUp}">
-        <TextBlock Text="{x:Static app:Text.ConfirmBackedUp}" />
-      </CheckBox>
-      <StackPanel Spacing="2">
-        <CheckBox IsChecked="{Binding Replug}">
-          <TextBlock Text="{x:Static app:Text.ConfirmReplug}" />
+  <Grid RowDefinitions="*,Auto">
+    <ScrollViewer>
+      <StackPanel Classes="page">
+        <TextBlock Classes="h1" Text="{x:Static app:Text.ConfirmTitle}" />
+        <Border Classes="card">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="h2" Text="{Binding DeviceLine}" />
+            <TextBlock Text="{Binding WhatIsWritten}" />
+            <TextBlock Text="{Binding Scope}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding TimeRange}" />
+          </StackPanel>
+        </Border>
+        <Border Classes="notice" IsVisible="{Binding EarlierTestFiles, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Text="{Binding EarlierTestFiles}" />
+        </Border>
+        <Border Classes="notice">
+          <TextBlock FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.FakeDamageWarning}" /></TextBlock>
+        </Border>
+        <TextBlock Text="{x:Static app:Text.StayPluggedIn}" />
+        <CheckBox IsChecked="{Binding BackedUp}">
+          <TextBlock Text="{x:Static app:Text.ConfirmBackedUp}" />
         </CheckBox>
-        <TextBlock Classes="muted" FontSize="13" Margin="28,0,0,0" TextWrapping="Wrap" Text="{x:Static app:Text.ConfirmReplugHint}" />
+        <!-- The hint is part of the box, so it scrolls into view with it -->
+        <CheckBox IsChecked="{Binding Replug}" AutomationProperties.Name="{x:Static app:Text.ConfirmReplug}">
+          <StackPanel Margin="0,5,0,0" Spacing="7">
+            <TextBlock Text="{x:Static app:Text.ConfirmReplug}" />
+            <TextBlock Classes="muted" FontSize="13" Text="{x:Static app:Text.ConfirmReplugHint}" />
+          </StackPanel>
+        </CheckBox>
       </StackPanel>
-      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+    </ScrollViewer>
+
+    <Border Grid.Row="1" Classes="bar">
+      <WrapPanel>
         <Button Content="{x:Static app:Text.Back}" Command="{Binding BackCommand}" />
-        <Button Classes="accent" Content="{x:Static app:Text.StartTest}" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
-      </StackPanel>
-    </StackPanel>
-  </ScrollViewer>
+        <Button Classes="accent" Content="{x:Static app:Text.StartTest}" AutomationProperties.Name="{Binding StartName}" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
+        <!-- In a low window the box can be out of view, and nothing else says why Start is gray -->
+        <TextBlock Classes="muted" Text="{x:Static app:Text.ConfirmFirst}" VerticalAlignment="Center" IsVisible="{Binding !BackedUp}" />
+      </WrapPanel>
+    </Border>
+  </Grid>
 </UserControl>

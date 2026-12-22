@@ -139,8 +139,8 @@ public sealed class WindowsTestVolume : ITestVolume, IDisposable
 
     public void DeleteFolder(string path)
     {
-        if (!Native.RemoveDirectory(FullPath(path)))
-            throw Win32Errors.Last();
+        if (!Native.RemoveDirectory(FullPath(path)) && Marshal.GetLastPInvokeError() is not (Native.ErrorFileNotFound or Native.ErrorPathNotFound) and int error)
+            throw Win32Errors.FromCode(error);
     }
 
     public IEnumerable<ExistingFile> ExistingFiles() => ExistingFilesIn(root);

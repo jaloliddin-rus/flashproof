@@ -20,6 +20,13 @@ public interface IWorkerDevices
     /// <exception cref="WorkerRefusal">The drive isn't Ready, or the volume isn't its test volume.</exception>
     (ITestVolume Volume, IDisposable Lifetime) OpenForTest(StartSpec spec, Action onQueryRemove);
 
+    /// <summary>
+    /// Opens the volume to delete an earlier test's files, after the same checks as <see cref="OpenForTest"/>, except that
+    /// the drive may be too full to test. Dispose the lifetime afterwards.
+    /// </summary>
+    /// <exception cref="WorkerRefusal">As for <see cref="OpenForTest"/>.</exception>
+    (ITestVolume Volume, IDisposable Lifetime) OpenForCleanup(string deviceInstanceId, string volumeGuidPath);
+
     /// <summary>Inspect's read-back, only on a volume of a USB or SD drive; progress is (bytes read, bytes in use).</summary>
     Task<FileReadResult> ReadFilesAsync(ReadFilesCommand command, Action<long, long> progress, CancellationToken ct);
 
@@ -146,6 +153,9 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
             case ReadFilesCommand read:
                 Begin(async op => new FilesMessage(await devices.ReadFilesAsync(read, (done, total) => op.Report(WorkPhase.ReadFiles, done, total), op.Token)));
                 break;
+            case DeleteTestFilesCommand delete:
+                Begin(op => Task.FromResult(DeleteTestFiles(delete, op)));
+                break;
             case CancelCommand:
                 if (Current is { } op)
                     op.Stop(null);
@@ -205,6 +215,41 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
                     current = null;
                 Send(last);
             });
+        }
+    }
+
+    /// <summary>Deletes what earlier tests left (design §5.3): the files their records list, once every record is found and its test ran on this drive.</summary>
+    WorkerMessage DeleteTestFiles(DeleteTestFilesCommand command, Operation op)
+    {
+        var journals = command.Folders.Select(f => RecordOf(devices.SessionsFolder, f)
+            ?? throw new WorkerRefusal(WorkerErrors.NotOurTest, $"This PC has no record of the test that made the folder {f}.")).ToList();
+        var (volume, lifetime) = devices.OpenForCleanup(command.DeviceInstanceId, command.VolumeGuidPath);
+        using (lifetime)
+        {
+            var drive = volume.ReadIdentity();
+            if (!journals.All(j => Leftovers.BelongTo(drive, j)))
+                throw new WorkerRefusal(WorkerErrors.NotOurTest, "Those files are from a test of another drive.");
+            int done = 0, total = journals.Sum(j => j.Files.Count);
+            foreach (var journal in journals)
+                Leftovers.Delete(volume, journal, () => op.Report(WorkPhase.DeleteFiles, ++done, total), op.Token);
+        }
+        return new TestFilesDeletedMessage();
+    }
+
+    /// <summary>The record of the test that made a folder such as "FlashProof-20261112-140512-9f3a"; null if this PC has none that can be read.</summary>
+    internal static Journal? RecordOf(string sessionsFolder, string folder)
+    {
+        string session = folder[Math.Min(folder.Length, Leftovers.Folder("").Length)..];
+        if (folder != Leftovers.Folder(session) || !SessionIdPattern().IsMatch(session))
+            return null;
+        try
+        {
+            var journal = JournalStore.Load(Path.Combine(sessionsFolder, session, "journal.json"));
+            return journal.SessionId == session ? journal : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return null;
         }
     }
 
@@ -523,7 +568,7 @@ public sealed partial class Worker(TextReader input, TextWriter output, IWorkerD
             bool samePhase = phase == lastPhase;
             if (samePhase && done != total && elapsed < ProgressInterval)
                 return;
-            double? speed = samePhase && phase != WorkPhase.EarlyCheck && elapsed > TimeSpan.Zero ? (done - lastDone) / elapsed.TotalSeconds : null;
+            double? speed = samePhase && phase is not (WorkPhase.EarlyCheck or WorkPhase.DeleteFiles) && elapsed > TimeSpan.Zero ? (done - lastDone) / elapsed.TotalSeconds : null;
             (lastPhase, lastDone, lastTimestamp) = (phase, done, now);
             worker.Send(new ProgressMessage(phase, done, total, speed));
         }
@@ -551,7 +596,7 @@ public sealed class WindowsDevices : IWorkerDevices
         long start = Stopwatch.GetTimestamp();
         // Each on a thread of its own, so a hung drive holds up neither the others nor the thread pool.
         var inspections = DeviceScan.FindCandidates()
-            .Select(c => (Candidate: c, Task: Task.Factory.StartNew(() => ReadTwice(() => Read(c, system), RetryPause), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)))
+            .Select(c => (Candidate: c, Task: Task.Factory.StartNew(() => ReadTwice(() => Read(c, system, SessionsFolder), RetryPause), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)))
             .ToList();
         var scanned = new List<ScannedDevice>();
         foreach (var (candidate, task) in inspections)
@@ -576,21 +621,28 @@ public sealed class WindowsDevices : IWorkerDevices
         }
     }
 
-    /// <summary>The disk, the folders earlier tests left on its test volume, and for a Ready one that volume's identity, which the user confirms (design §5.2).</summary>
-    static (DiskInfo Disk, VolumeIdentity? Identity, IReadOnlyList<string>? TestFolders) Read(DiskCandidate candidate, SystemFacts system)
+    /// <param name="Identity">For a Ready disk, its test volume's identity, which the user confirms (design §5.2).</param>
+    /// <param name="TestFolders">What earlier tests left on its test volume.</param>
+    sealed record DriveRead(DiskInfo Disk, VolumeIdentity? Identity = null, IReadOnlyList<string>? TestFolders = null, IReadOnlyList<string>? DeletableFolders = null);
+
+    static DriveRead Read(DiskCandidate candidate, SystemFacts system, string sessionsFolder)
     {
         var disk = DeviceScan.Inspect(candidate);
         if (Eligibility.TestVolume(disk) is not { FileSystem.Length: > 0 } testVolume)
-            return (disk, null, null);
+            return new(disk);
         var testFolders = DeviceScan.FindTestFolders(testVolume.GuidPath);
-        if (Eligibility.Check(disk, system) is not null)
-            return (disk, null, testFolders);
+        var verdict = Eligibility.Check(disk, system);
+        // A stopped test often leaves a drive too full to test: its files can be deleted all the same.
+        bool full = verdict?.CantTestReason == CantTestReason.NotEnoughFreeSpace;
+        if (verdict is not null && !(full && testFolders?.Count > 0))
+            return new(disk, null, testFolders);
         using var volume = WindowsTestVolume.Open(testVolume.GuidPath, candidate.InstanceId);
-        return (disk, volume.ReadIdentity(), testFolders);
+        var identity = volume.ReadIdentity();
+        var deletable = testFolders?.Where(f => Worker.RecordOf(sessionsFolder, f) is { } journal && Leftovers.BelongTo(identity, journal)).ToList();
+        return new(disk, full ? null : identity, testFolders, deletable);
     }
 
-    static ScannedDevice Scanned(DiskCandidate candidate, Task<(DiskInfo Disk, VolumeIdentity? Identity, IReadOnlyList<string>? TestFolders)> inspect, TimeSpan wait, SystemFacts system,
-        IReadOnlyList<EjectedTest> ejectedTests)
+    static ScannedDevice Scanned(DiskCandidate candidate, Task<DriveRead> inspect, TimeSpan wait, SystemFacts system, IReadOnlyList<EjectedTest> ejectedTests)
     {
         try
         {
@@ -603,9 +655,9 @@ public sealed class WindowsDevices : IWorkerDevices
             var inner = ex.InnerException ?? ex;
             return NotWorking(candidate, inner is StorageIoException ? inner.Message : $"{inner.GetType().Name}: {inner.Message}");
         }
-        var (disk, identity, testFolders) = inspect.Result;
-        var report = Inspection.Run(disk, system, ejectedTests);
-        return new ScannedDevice(candidate, report.Status, report, identity, null, testFolders);
+        var read = inspect.Result;
+        var report = Inspection.Run(read.Disk, system, ejectedTests);
+        return new ScannedDevice(candidate, report.Status, report, read.Identity, null, read.TestFolders, read.DeletableFolders);
     }
 
     static ScannedDevice NotWorking(DiskCandidate candidate, string why) =>
@@ -613,13 +665,7 @@ public sealed class WindowsDevices : IWorkerDevices
 
     public (ITestVolume Volume, IDisposable Lifetime) OpenForTest(StartSpec spec, Action onQueryRemove)
     {
-        var disk = CandidateDisk(spec.DeviceInstanceId);
-        if (Eligibility.Check(disk, SystemFacts.Read()) is { } verdict)
-            throw new WorkerRefusal(WorkerErrors.NotReady, $"The drive can't be tested: {verdict.Verdict} {verdict.CantTestReason}".TrimEnd());
-        if (!string.Equals(Eligibility.TestVolume(disk)?.GuidPath, spec.VolumeGuidPath, StringComparison.OrdinalIgnoreCase))
-            throw new WorkerRefusal(WorkerErrors.NotTestVolume, "That volume isn't the drive's test volume.");
-
-        var volume = WindowsTestVolume.Open(spec.VolumeGuidPath, spec.DeviceInstanceId);
+        var volume = OpenChecked(spec.DeviceInstanceId, spec.VolumeGuidPath, evenIfFull: false);
         try
         {
             var watch = new RemovalWatch(volume.Handles, onQueryRemove, volume.Dispose);
@@ -630,6 +676,23 @@ public sealed class WindowsDevices : IWorkerDevices
             volume.Dispose();
             throw;
         }
+    }
+
+    public (ITestVolume Volume, IDisposable Lifetime) OpenForCleanup(string deviceInstanceId, string volumeGuidPath)
+    {
+        var volume = OpenChecked(deviceInstanceId, volumeGuidPath, evenIfFull: true);
+        return (volume, volume);
+    }
+
+    /// <summary>The test volume of a USB or SD drive that may be written to, checked now.</summary>
+    static WindowsTestVolume OpenChecked(string deviceInstanceId, string volumeGuidPath, bool evenIfFull)
+    {
+        var disk = CandidateDisk(deviceInstanceId);
+        if (Eligibility.Check(disk, SystemFacts.Read()) is { } verdict && !(evenIfFull && verdict.CantTestReason == CantTestReason.NotEnoughFreeSpace))
+            throw new WorkerRefusal(WorkerErrors.NotReady, $"The drive can't be tested: {verdict.Verdict} {verdict.CantTestReason}".TrimEnd());
+        if (!string.Equals(Eligibility.TestVolume(disk)?.GuidPath, volumeGuidPath, StringComparison.OrdinalIgnoreCase))
+            throw new WorkerRefusal(WorkerErrors.NotTestVolume, "That volume isn't the drive's test volume.");
+        return WindowsTestVolume.Open(volumeGuidPath, deviceInstanceId);
     }
 
     public Task<FileReadResult> ReadFilesAsync(ReadFilesCommand command, Action<long, long> progress, CancellationToken ct)

@@ -543,6 +543,11 @@ public sealed class CoordinatorTests : IAsyncLifetime
         await EmitAsync(new ReplugMessage(ReplugStep.EjectFailed, "notepad.exe"));
         Assert.Contains("notepad.exe is using it", test.ReplugText);
         Assert.True(test.CanEject);
+        Assert.False(test.ReplugLine2);
+        await EmitAsync(new ReplugMessage(ReplugStep.EjectFailed, "notepad.exe")); // "Eject now" again, and the same answer
+        Assert.True(test.ReplugLine2); // the other line shows it, so a screen reader says it again
+        test.Update();
+        Assert.True(test.ReplugLine2); // no new answer
         await EmitAsync(new ReplugMessage(ReplugStep.Ejected));
         Assert.False(test.CanEject);
         Assert.StartsWith("Unplug the drive now", test.ReplugText);
@@ -622,6 +627,107 @@ public sealed class CoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_drive_list_updates_by_itself_and_keeps_the_cards_that_didnt_change()
+    {
+        var main = await OpenAppAsync();
+        var home = Assert.IsType<HomeViewModel>(main.Current);
+        Assert.True(home.ShowNoDrives);
+
+        Assert.True(main.DevicesChanged());
+        Assert.False(main.DevicesChanged()); // that scan may have started too early: asked again later
+        Assert.Equal(2, Worker.Received.OfType<ScanCommand>().Count());
+        Assert.False(home.IsScanning); // no "Looking for drives": it would interrupt a screen reader
+        Assert.True(home.CanRefresh);
+        var stick = Drive("Stick A");
+        await EmitAsync(new DevicesMessage([stick], []));
+        var card = Assert.Single(home.Cards);
+        Assert.False(home.ShowNoDrives);
+
+        // Plugged in again: it looks the same, so its card stays, and its buttons open the drive as it is now.
+        Assert.True(main.DevicesChanged());
+        Assert.Same(card, Assert.Single(home.Cards));
+        var again = stick with { Identity = stick.Identity! with { MediaChangeCount = 7 } };
+        await EmitAsync(new DevicesMessage([again], []));
+        Assert.Same(card, Assert.Single(home.Cards));
+        card.TestCommand!.Execute(null);
+        var confirm = Assert.IsType<ConfirmViewModel>(main.Current);
+        confirm.BackedUp = true;
+        confirm.StartCommand.Execute(null);
+        Assert.Equal(7u, Assert.IsType<StartCommand>(Worker.Received[^1]).Spec.ConfirmedIdentity.MediaChangeCount);
+
+        int commands = Worker.Received.Count;
+        Assert.True(main.DevicesChanged()); // never during a test (design §5.4)
+        Assert.Equal(commands, Worker.Received.Count);
+    }
+
+    [Fact]
+    public async Task Refresh_while_the_list_looks_again_shows_that_scan()
+    {
+        var main = await OpenAppAsync();
+        main.DevicesChanged();
+
+        ((HomeViewModel)main.Current).RefreshCommand.Execute(null);
+        Assert.True(((HomeViewModel)main.Current).IsScanning);
+        await EmitAsync(new DevicesMessage([Drive()], []));
+
+        Assert.Single(((HomeViewModel)main.Current).Cards);
+    }
+
+    /// <summary>Opens "Delete test files" from the drive's card.</summary>
+    async Task<DeleteViewModel> OpenDeleteAsync(MainViewModel main)
+    {
+        main.DevicesChanged();
+        await EmitAsync(new DevicesMessage([Drive() with { TestFolders = ["FlashProof-a"], DeletableFolders = ["FlashProof-a"] }], []));
+        ((HomeViewModel)main.Current).Cards[0].DeleteCommand!.Execute(null);
+        return Assert.IsType<DeleteViewModel>(main.Current);
+    }
+
+    [Fact]
+    public async Task Test_files_are_deleted_only_after_the_user_said_so()
+    {
+        var main = await OpenAppAsync();
+        var delete = await OpenDeleteAsync(main);
+        Assert.Contains("only the files that an earlier FlashProof test wrote, in the folder FlashProof-a.", delete.WhatIsDeleted);
+        Assert.True(delete.CanDelete);
+        Assert.IsType<ScanCommand>(Worker.Received[^1]);
+
+        delete.DeleteCommand.Execute(null);
+        Assert.Equal(["FlashProof-a"], Assert.IsType<DeleteTestFilesCommand>(Worker.Received[^1]).Folders);
+        Assert.True(delete.IsDeleting);
+        await EmitAsync(new ProgressMessage(WorkPhase.DeleteFiles, 1, 4, null));
+        Assert.Equal((25, "Deleted 1 of 4 test files…"), (delete.Percent, delete.Progress));
+        await EmitAsync(new TestFilesDeletedMessage());
+
+        Assert.False(delete.IsDeleting);
+        Assert.False(delete.IsAsking);
+        Assert.Equal(Text.TestFilesDeleted, delete.Outcome);
+        delete.BackCommand.Execute(null);
+        Assert.IsType<ScanCommand>(Worker.Received[^1]);
+    }
+
+    [Theory]
+    [InlineData(false, WorkerErrors.IoFailed, "Not everything could be deleted. The device is not connected. Go back")]
+    [InlineData(true, WorkerErrors.Cancelled, "Stopped. Some of the test files may still be on the drive.")]
+    [InlineData(true, null, "Stopped. Some of the test files may still be on the drive.")] // killed
+    [InlineData(false, null, "Not everything could be deleted. The worker stopped unexpectedly. Go back")]
+    public async Task A_deletion_that_didnt_finish_never_says_it_did(bool stop, string? error, string expected)
+    {
+        var main = await OpenAppAsync();
+        var delete = await OpenDeleteAsync(main);
+        delete.DeleteCommand.Execute(null);
+        if (stop)
+            delete.StopCommand.Execute(null);
+
+        if (error is null)
+            Worker.Exit();
+        else
+            Worker.Emit(new ErrorMessage(error, "The device is not connected."));
+        await dispatcher.RunAsync();
+
+        Assert.StartsWith(expected, delete.Outcome);
+    }
+
+    [Fact]
     public async Task A_test_that_cant_start_shows_the_error_never_the_last_drives_result()
     {
         var main = await OpenAppAsync();
@@ -642,6 +748,68 @@ public sealed class CoordinatorTests : IAsyncLifetime
         Assert.Null(coordinator.Outcome);
         Assert.Null(coordinator.Progress);
         Assert.Null(coordinator.Replug);
+    }
+
+    [Fact]
+    public async Task A_screen_reader_is_told_which_drive_each_button_is_for()
+    {
+        var main = await OpenAppAsync();
+        var drive = Drive();
+
+        var card = new DeviceCard(drive, () => { }, () => { }, () => { });
+        Assert.Equal("Inspect, SanDisk 3.2Gen1, 61.5 GB · E: Ventoy", card.InspectName);
+        Assert.Equal("Full test, SanDisk 3.2Gen1, 61.5 GB · E: Ventoy", card.TestName);
+        Assert.Equal("Delete test files, SanDisk 3.2Gen1, 61.5 GB · E: Ventoy", card.DeleteName);
+        Assert.Equal("Inspect, SD/MMC", new DeviceCard(Drive("SD/MMC", EligibilityTests.SanDisk(media: false)), () => { }, () => { }, () => { }).InspectName); // no card, so no size
+        Assert.Equal("Start the Full test, SanDisk 3.2Gen1, 61.5 GB, E: Ventoy", new ConfirmViewModel(main, drive, () => { }).StartName);
+        Assert.Equal("Read every file, (no letter) VTOYEFI · FAT · 34 MB, 1 MB free", new InspectViewModel(main, drive).Volumes[1].ReadName);
+    }
+
+    [Fact]
+    public async Task Of_a_running_tests_steps_only_reading_back_is_said()
+    {
+        var main = await OpenAppAsync();
+        main.StartTest(Drive(), devices.Spec());
+        var test = Assert.IsType<TestViewModel>(main.Current);
+
+        foreach (var phase in new[] { WorkPhase.Write, WorkPhase.EarlyCheck, WorkPhase.Write }) // the early check runs after every file
+        {
+            await EmitAsync(new ProgressMessage(phase, 1 * MiB, 64 * MiB, 1e6));
+            Assert.False(test.IsReadingBack);
+        }
+        await EmitAsync(new ProgressMessage(WorkPhase.Verify, 16 * MiB, 64 * MiB, 1e6));
+        Assert.True(test.IsReadingBack);
+        Assert.Equal(25, test.Percent);
+    }
+
+    [Theory]
+    [InlineData(Verdict.PassedCapacityConfirmed, "✓", true, false, false)]
+    [InlineData(Verdict.PassedCapacityNotChecked, "!", false, true, false)]
+    [InlineData(Verdict.FakeCapacity, "✗", false, false, true)]
+    [InlineData(Verdict.NotStoringData, "✗", false, false, true)]
+    [InlineData(Verdict.DataErrors, "✗", false, false, true)]
+    [InlineData(Verdict.ConnectionProblemSuspected, "!", false, false, false)]
+    [InlineData(Verdict.Interrupted, "!", false, false, false)]
+    public async Task Only_a_confirmed_capacity_looks_like_a_full_pass(Verdict verdict, string symbol, bool good, bool caution, bool bad)
+    {
+        var result = new ResultViewModel(await OpenAppAsync(), Drive(), new TestOutcome(new VerdictResult(verdict, CapacityResult.NotChecked, 0), null, null, false));
+
+        Assert.Equal($"{symbol} {Text.Title(verdict)}", result.Heading);
+        Assert.Equal((good, caution, bad), (result.IsGood, result.IsCaution, result.IsBad));
+    }
+
+    [Theory]
+    [InlineData(FillEnd.EarlyFakeCheck, 33)]
+    [InlineData(FillEnd.Stopped, 33)]
+    [InlineData(FillEnd.PlanReached, 2000)]
+    [InlineData(FillEnd.DiskFull, 2000)]
+    public async Task The_chart_of_a_test_that_ended_early_spans_what_was_written_not_the_claimed_size(FillEnd end, long gigabytes)
+    {
+        var evidence = new TestEvidence { PlannedBytes = 2000 * 1_000_000_000L, WrittenBytes = 33 * 1_000_000_000L, FillEnd = end };
+
+        var result = new ResultViewModel(await OpenAppAsync(), Drive(), TestOutcome.From(Result(Passed, evidence)));
+
+        Assert.Equal(gigabytes * 1_000_000_000, result.ChartBytes);
     }
 
     [Fact]
@@ -692,7 +860,7 @@ public sealed class CoordinatorTests : IAsyncLifetime
         var result = Assert.IsType<ResultViewModel>(main.Current);
         Assert.Equal("Interrupted", result.Title);
         Assert.Equal($"No result. Don't rely on this run. {why}", result.Explanation);
-        Assert.Equal("Test files may still be on the drive, in the folder FlashProof-20261222-080000-9f3a. If you find that folder, delete it before you test again.",
+        Assert.Equal("Test files may still be on the drive, in the folder FlashProof-20261222-080000-9f3a. If they are, FlashProof's list of drives has a button that deletes them.",
             result.FilesKept);
         Assert.Contains(result.FilesKept!, result.ReportText());
     }
@@ -812,12 +980,14 @@ public sealed class CoordinatorTests : IAsyncLifetime
         await EmitAsync(new FilesMessage(new FileReadResult(900, 5_000_000_000, 0, [new UnreadableFile(@"DCIM\1.JPG", IsFolder: false, 23)])));
         int updates = 0;
         inspect.PropertyChanged += (_, _) => updates++;
+        Assert.True(inspect.ReadJustEnded);
 
         inspect.TestCommand.Execute(null);
         Assert.IsType<ConfirmViewModel>(main.Current).BackCommand.Execute(null);
 
         Assert.Same(inspect, main.Current);
         Assert.Equal(1, updates);
+        Assert.False(inspect.ReadJustEnded); // a screen reader isn't told it as news again
         Assert.False(inspect.NoProblemsFound);
         Assert.Single(inspect.UnreadableFiles);
     }
@@ -860,10 +1030,12 @@ public sealed class CoordinatorTests : IAsyncLifetime
         var healthy = Inspect(Drive(disk: holdsFiles));
         Assert.True(healthy.ShowHoldsFilesAdvice);
         Assert.False(healthy.ShowCopyFirstAdvice);
+        Assert.Equal("Full test", healthy.TestName);
         var failing = Inspect(Drive(disk: holdsFiles, events: [BadBlock]));
         Assert.True(failing.ShowCopyFirstAdvice);
         Assert.False(failing.ShowHoldsFilesAdvice); // one notice, not two
         Assert.True(failing.CanTest);
+        Assert.StartsWith("Full test, If you need the files on this drive, copy them off first.", failing.TestName);
         Assert.True(Inspect(Drive(events: [BadBlock])).ShowCopyFirstAdvice); // however few files it holds
 
         Assert.False(Inspect(Drive(eventsRead: false)).ShowCopyFirstAdvice); // the PC's own log, not the drive

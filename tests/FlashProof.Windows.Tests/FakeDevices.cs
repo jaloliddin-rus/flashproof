@@ -61,6 +61,9 @@ internal sealed class FakeDevices : IWorkerDevices, IDisposable
         return (Drive, new Callback(() => LifetimeDisposed = true));
     }
 
+    public (ITestVolume Volume, IDisposable Lifetime) OpenForCleanup(string deviceInstanceId, string volumeGuidPath) =>
+        OpenForTest(new StartSpec("cleanup", deviceInstanceId, volumeGuidPath, Drive.ReadIdentity()), () => { });
+
     public Task<FileReadResult> ReadFilesAsync(ReadFilesCommand command, Action<long, long> progress, CancellationToken ct)
     {
         progress(300, 300);

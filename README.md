@@ -36,7 +36,7 @@ A fake drive that claims 2 TB but holds only about 31 GB:
 
 ![A Full test result: "Fake capacity. Only about 31.4 GB of the claimed 2.0 TB actually stores data."](docs/images/result-fake.png)
 
-Your files on the drive are kept: the test writes only to the free space, in a folder of its own, and deletes its test files when it passes. **But if the drive is fake or failing, writing to it can damage the files already on it, so copy them somewhere else first.** The test also overwrites the free space, so deleted files can't be recovered afterwards. If the test stops or finds a problem, its files stay on the drive, and the app names the folder to delete. For a new drive or card, run Inspect, then the Full test.
+Your files on the drive are kept: the test writes only to the free space, in a folder of its own, and deletes its test files when it passes. **But if the drive is fake or failing, writing to it can damage the files already on it, so copy them somewhere else first.** The test also overwrites the free space, so deleted files can't be recovered afterwards. If the test stops or finds a problem, its files stay on the drive until you delete them: the list of drives then shows a button for it. For a new drive or card, run Inspect, then the Full test.
 
 The Full test takes a while: about 2 hours for a slow 64 GB drive. FlashProof shows the time left and keeps the computer awake meanwhile. Keep a laptop's lid open: closing it can stop the test.
 
@@ -64,7 +64,7 @@ The Full test takes a while: about 2 hours for a slow 64 GB drive. FlashProof sh
 
    Not sure? In Windows, open Settings > System > About and look at "System type".
 2. Plug in the drive or card.
-3. Double-click the exe; there's nothing to install. Your drives and cards appear in a list, each with its status. If you plug one in later, press **Refresh**.
+3. Double-click the exe; there's nothing to install. Your drives and cards appear in a list, each with its status. If you plug one in later, it appears by itself.
 4. Click **Inspect**. Copy off any files you need, then click **Full test** if you want to know whether the drive can be trusted.
 5. Read the result. "Copy report" or "Save report…" gives you a plain-text report to keep or share.
 
@@ -78,7 +78,7 @@ FlashProof isn't digitally signed yet. If your PC has Smart App Control turned o
 
 - FlashProof never connects to the internet, and it collects no usage data. So it can't tell you about a new version either: look at the [Releases](../../releases) page now and then.
 - Reports stay on your computer unless you share them. Serial numbers are hidden in reports unless you tick "Include serial numbers". A report also shows the drive's name and, after "Read every file", the names of files that couldn't be read.
-- For each Full test, FlashProof keeps a small record on your computer, in `%LOCALAPPDATA%\FlashProof`. It holds what was tested, including the drive's identity (with its serial number) and where the test files were. You can delete that folder whenever no test is running.
+- For each Full test, FlashProof keeps a small record on your computer, in `%LOCALAPPDATA%\FlashProof`. It holds what was tested, including the drive's identity (with its serial number) and where the test files were. You can delete that folder whenever no test is running. Without it, FlashProof can't delete the files an earlier test left on a drive; you can still delete them yourself.
 
 To remove FlashProof, delete the exe, that folder, and any folder whose name starts with `FlashProof` in `%TEMP%\.net`.
 

@@ -137,11 +137,11 @@ The app then gives the reason:
 
 **Test files.** If the test stopped before it could clean up, its files stay on the drive, and the app says so:
 
-> The test files are still on the drive, in the folder FlashProof-*session*. Delete that folder before you test again.
+> The test files are still on the drive, in the folder FlashProof-*session*. Delete them before you test again: FlashProof's list of drives has a button for it.
 
 If FlashProof can't tell, for example because the drive had stopped responding and the test had to be ended, the app says:
 
-> Test files may still be on the drive, in the folder FlashProof-*session*. If you find that folder, delete it before you test again.
+> Test files may still be on the drive, in the folder FlashProof-*session*. If they are, FlashProof's list of drives has a button that deletes them.
 
 ### Unplug and replug before verifying
 
@@ -230,6 +230,14 @@ A program that has the drive's files open can cause this, and so can security so
 ### Files from an earlier test
 
 When a test stops or finds a problem, its files stay on the drive. The app then says so next to the drive's status, and before the next Full test:
+
+> An earlier test left its files on this drive, in the folder *name*. "Delete test files" in the list of drives removes them and frees their space.
+
+> Earlier tests left their files on this drive, in *N* folders whose names start with FlashProof-. "Delete test files" in the list of drives removes them and frees their space.
+
+**Delete test files** asks first. It deletes only the files that FlashProof's own record of that test lists, and then their empty folder.
+
+The record is on the computer that ran the test. On another computer, or if the record was deleted, there's no such button, and the app says how to delete the files yourself:
 
 > An earlier test left its files on this drive, in the folder *name*. Delete that folder to free its space, then press Refresh in the list of drives.
 

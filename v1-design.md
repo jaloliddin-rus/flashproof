@@ -66,6 +66,8 @@ The verdict engine follows fixed rules; no AI. A full test always reports **two 
 - **Unless the drive changed itself** (added 13 Nov 2026, after the same ADATA's retest): if the drive stayed plugged in but afterwards its partition table or its volume serial differs from the confirmed identity, it overwrote its own start (a fake wrapping round, or a failing controller). That's **Data errors**, said with "While writing, the drive damaged its own file system: its partition table or volume ID changed, though it stayed plugged in. Fake and failing drives do this." The worker re-reads only that drive, with the scan's 10 s limit; if it can't tell, the verdict stays Connection problem suspected. Error 34 (ERROR_WRONG_DISK) counts as a lost volume, like 1006.
 - **Connection problem suspected says what happened before its advice:** "Windows lost contact with the drive while writing, though it stayed plugged in." or "The drive disappeared from Windows while writing, though it wasn't unplugged.", then "This can be the USB port, a hub or cable, or the drive itself." The user read the bare title as "not connected".
 
+**How a Full test's result looks** (22 December 2026): green with ✓ only for "Passed: capacity confirmed". "Passed: capacity not checked" is amber with !, because such a drive can still be a fake. Fake capacity, Not storing data and Data errors are red with ✗. The rest are plain with !. The symbol is always there, so no result is told by color alone.
+
 Every result screen also shows:
 - capacity in GB and GiB, with a one-line explanation of why a 64 GB drive shows about 59.6 GiB
 - speed: average and worst sustained write and read, plus a chart over the test
@@ -103,6 +105,8 @@ Every result screen also shows:
 
 ### 5.1 Which devices are shown, and which can be written
 The device list shows every USB, SD and MMC disk, plus USB storage and unidentified USB devices with a problem code (§3). Each one gets a status: **Ready**, **No card**, **Not working**, **Ejected**, **Not supported (reason)** or **Can't test (reason)**. The scan waits up to 10 s for USB storage that was just plugged in, and tries a drive that can't be read once more after 500 ms.
+
+**The list updates by itself** (added 23 December 2026). Windows tells the app's window when a device comes or goes (`WM_DEVICECHANGE`), which opens no device. One second after the last such message the app scans again, but only while the list is on screen and nothing else runs (§5.4). The old list stays until the new one is there, cards that look the same are kept, and nothing says "Looking for drives": that would take the keyboard focus from the user. **Refresh** stays, for changes Windows doesn't announce, such as a folder deleted by hand.
 
 A device is **Ready** (writable) only if **all** of these hold:
 1. **Bus type is USB, SD or MMC.** Read through `IOCTL_STORAGE_QUERY_PROPERTY` (StorageDeviceProperty) on `\\.\PhysicalDriveN` opened with zero access, which works without admin; this was tested on your PC.
@@ -142,7 +146,11 @@ There is no "show all disks and force it" override.
 - **Before the full test,** a confirmation screen names the device ("SanDisk 3.2Gen1, 61.5 GB, E: Ventoy") and states what will be written and how much of the drive it covers. The user must confirm their files are backed up. The screen explains that writing to a fake or failing drive can damage existing files, that deleted files can't be recovered after the test, and that the test files stay on the drive if the test stops or finds a problem. When Inspect found problems with the drive, it says to copy the files off first, and the Full test isn't the main button.
 - **Session folder:** the full test writes only inside `FlashProof-<session>\`. It deletes only the files its journal lists, never by wildcard.
 - **Cleanup:** after a pass, the test files are deleted. After a failure or interruption, they're kept as evidence.
-  - **The user is always told** (added 22 Dec 2026): on the result screen, also when the worker had to be killed; in the questions before stopping and closing; and at the next scan, which looks for folders named like a session (`FlashProof-20261112-140512-9f3a`) at the root of the test volume. A button that deletes them is a later feature.
+  - **The user is always told** (added 22 Dec 2026): on the result screen, also when the worker had to be killed; in the questions before stopping and closing; and at the next scan, which looks for folders named like a session (`FlashProof-20261112-140512-9f3a`) at the root of the test volume. 
+  - **"Delete test files"** (added 23 December 2026) is on the drive's card in the list, also when the drive is too full to test. It is never automatic: a screen names the drive and the folders, and asks first.
+    - It's offered only if this PC has the record (journal) of each such test, and the drive's vendor/product, serial, size, partition table ID and volume serial are still the ones in that record. The worker checks this again before it deletes, with the checks of §5.1.
+    - It deletes the files the record lists, then the folder if it's empty. A file of the user's in that folder stays.
+    - Without the record (another PC, or it was deleted), or if a fake overwrote its own partition table, there is no button: the app names the folder and says how to delete it by hand.
   - The "keep for a later re-check" box was removed from the confirmation screen on 13 Nov 2026, after the first usability session: the tester ticked it, taking it for a required step, and the pass left 61.4 GB of test files on the drive. v1 has no re-check, so kept files only fill the drive. The engine and protocol keep the option (`KeepTestFiles`) for the retention re-checks listed under later features.
 - **Never automatic:** formatting, chkdsk repair, resuming writes, or deleting anything uncertain.
 
@@ -157,7 +165,7 @@ There is no "show all disks and force it" override.
   2. After 10 s, kill the worker asynchronously.
   3. If it hasn't exited after 30 s, show: "The drive *SanDisk 3.2Gen1* is stuck. Unplug it; pending writes may be lost."
   - Unplugging is presented as recovery, never as crash prevention.
-- **"Read every file" on Inspect** has the same notices, Keep waiting and Stop. The user can't leave the screen while it runs, so it never runs unseen.
+- **"Read every file" on Inspect** has the same notices, Keep waiting and Stop. The user can't leave the screen while it runs, so it never runs unseen. **"Delete test files"** works the same way, without the "Slow" notice.
 - **Worker self-exit:** the worker exits on its own if its stdin closes, which happens when the app dies.
 - **Power:** keep the PC awake with `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`. The worker watches for suspend and resume. A suspend marks the session Interrupted, and errors in the seconds around a resume aren't counted against the drive.
 - **During a test:** no polling of other devices or other slots of a multi-slot reader.
@@ -201,7 +209,7 @@ Read errors are recorded separately, with their offset and Win32 error code.
 1. **Preflight.**
    - Check eligibility (§5.1) and that free space is at least 256 MiB.
    - Compute the coverage: (free space − reserve) ÷ disk size.
-   - Show the scope: "Will test 52.4 GB, which is 85% of the drive. The capacity check needs about 95%: copy files off to include it." Also show a time range.
+   - Show the scope: "Will test 52.4 GB, which is 85% of the drive. The capacity check needs about 95%: copy files off to include it." Also show a time range. When even a fast drive would need over 2 hours, add that a fake is usually found much sooner (step 4), so the hours don't put people off (22 Dec 2026).
    - Confirm.
 2. **Journal.** Create the host-side journal at `%LOCALAPPDATA%\FlashProof\sessions\<id>\journal.json`, containing the seed, generator version, identity, plan, file extents and checkpoints.
    - A save that fails (another program has the file open, the PC's disk is full) is tried again for 3 s. If it still fails during the test, the test ends as Interrupted. A failed last save never loses the result.
@@ -244,7 +252,7 @@ Read errors are recorded separately, with their offset and Win32 error code.
 - **Optional:** read every existing file unbuffered (the prototype read could come from RAM) and list unreadable files. A successful read proves the file is readable, not that its contents are correct. If the drive itself goes away, the read stops and says so, and the remaining files aren't called unreadable. A time-out on one file doesn't count as that.
 
 ### 6.4 Speed reporting
-- **Shown:** average and worst sustained write and read speed (worst 256 MiB slice), plus a chart over the test.
+- **Shown:** average and worst sustained write and read speed (worst 256 MiB slice), plus a chart over the test. After a test that ended early, the chart covers what was written, not the size the drive claims (22 Dec 2026).
 - **USB 2.0 note:** if reads stay at or below about 40 MB/s, a note says they may be capped by a USB 2.0 port or reader.
 - **No speed-class certification.** The wording is "worst sustained write on this PC: X MB/s" (the user chose it on 12 Nov over "through this reader", which reads oddly for a USB stick; the speed depends on the port, any card reader and the PC).
 
@@ -255,7 +263,7 @@ Read errors are recorded separately, with their offset and Win32 error code.
 - It shows "stalled" when progress stops.
 
 ## 7. Worker protocol (stdin/stdout, JSON lines)
-- **App → worker:** `scan`, `start {spec}` and `cancel`.
+- **App → worker:** `scan`, `start {spec}`, `readFiles`, `deleteTestFiles {folders}`, `eject` and `cancel`.
 - **Worker → app:** `hello {version}`, `heartbeat`, `devices {list}`, `progress {phase, done, total, mbps}`, `sample {offset, ms}`, `warning {code, text}`, `error {code, win32, offset}`, `result {schema}`.
 - **Format:** System.Text.Json with source generation; versioned schemas.
 
@@ -380,4 +388,6 @@ Read errors are recorded separately, with their offset and Win32 error code.
 4. **Test hardware:** a few cheap fake drives and cards (roughly $5–15 each). Agreed on 22 December 2026: at least one actual fake is tested before v1.0, and the README says it's untested until then.
 5. **UI languages:** decided on 12 November 2026: English only for v1, with all on-screen text kept in one file so translation can come later.
 6. **Supported Windows versions:** decided on 12 November 2026: Windows 10 22H2 and 11, x64 and ARM64. Only Windows 11 x64 can be tested on the development PC; the rest is tested in M4.
-7. **Layout:** decided on 12 November 2026: one screen at a time. The home screen lists the drives as cards, each with Inspect and Full test buttons; each step then fills the window, with a Back button.
+7. **Layout:** decided on 12 November 2026: one screen at a time. The home screen lists the drives as cards, each with Inspect and Full test buttons; each step then fills the window, with a Back button. *22 December 2026: on Inspect, the confirmation and the result, the buttons are in a bar at the bottom, below the part that scrolls, so they are always visible. Only "Read every file" (next to each partition) and the Yes and No of "Did you unplug it?" are in the part that scrolls. While files are read, the progress, Stop and the "not responding" notice are in that bar too. The window opens in the middle of the screen, never larger than the space above the taskbar.*
+8. **Colors:** decided on 22 December 2026, from three versions shown side by side: Windows 11's grays for the page and the cards, in the light and the dark theme. The main button is always blue, not the user's Windows accent color, which can be red (like a warning) or too light for white text. Ordinary buttons have an outline, so they look different from ones that can't be pressed.
+9. **Screen readers:** added on 22 December 2026. The app tells a screen reader what is new by giving that text the keyboard focus: a new screen's heading, and each text with the style class `spoken` (a question, a notice that needs the user, the start of reading back, what a read of every file found). Other progress is never said by itself. The names of the buttons in the list of drives, and of the ones that start the Full test or delete test files, say which drive they are for. None of this shows on the screen, except that a button with the keyboard focus loses it, and its frame, when there is news. The focus never moves to a button by itself, and Escape does nothing, so no key can start or stop a test by accident.

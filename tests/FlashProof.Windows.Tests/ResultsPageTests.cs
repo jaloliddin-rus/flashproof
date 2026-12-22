@@ -57,6 +57,8 @@ public sealed class ResultsPageTests
             yield return status;
             yield return advice;
         }
+        yield return Text.EarlierTestFiles(["*name*"], ["*name*"])!;
+        yield return Text.EarlierTestFiles(["a", "b"], ["a", "b"])!.Replace("2 folders", "*N* folders");
         yield return Text.EarlierTestFiles(["*name*"])!;
         yield return Text.EarlierTestFiles(["a", "b"])!.Replace("2 folders", "*N* folders");
 

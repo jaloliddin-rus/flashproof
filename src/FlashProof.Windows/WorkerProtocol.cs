@@ -11,6 +11,7 @@ namespace FlashProof.Windows;
 [JsonDerivedType(typeof(ReadFilesCommand), "readFiles")]
 [JsonDerivedType(typeof(CancelCommand), "cancel")]
 [JsonDerivedType(typeof(EjectCommand), "eject")]
+[JsonDerivedType(typeof(DeleteTestFilesCommand), "deleteTestFiles")]
 public abstract record WorkerCommand;
 
 /// <summary>Find the USB and SD disks, inspect each, and list USB devices that failed.</summary>
@@ -27,6 +28,10 @@ public sealed record CancelCommand : WorkerCommand;
 
 /// <summary>Do Windows' "Safely remove" for the drive a test is waiting to have replugged (design §6.2 step 7).</summary>
 public sealed record EjectCommand : WorkerCommand;
+
+/// <summary>Delete what earlier tests left on a scanned disk's test volume (design §5.3), after the user confirmed it.</summary>
+/// <param name="Folders">Some of the disk's <see cref="ScannedDevice.DeletableFolders"/>.</param>
+public sealed record DeleteTestFilesCommand(string DeviceInstanceId, string VolumeGuidPath, IReadOnlyList<string> Folders) : WorkerCommand;
 
 /// <summary>A full test the user confirmed (design §5.3).</summary>
 /// <param name="SessionId">Letters, digits and '-' only, at most 64: it names a folder on the drive and one on this PC.</param>
@@ -49,6 +54,7 @@ public sealed record StartSpec(string SessionId, string DeviceInstanceId, string
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(FilesMessage), "files")]
 [JsonDerivedType(typeof(ReplugMessage), "replug")]
+[JsonDerivedType(typeof(TestFilesDeletedMessage), "testFilesDeleted")]
 public abstract record WorkerMessage;
 
 /// <summary>The first message: the protocol version this worker speaks.</summary>
@@ -60,7 +66,7 @@ public sealed record HeartbeatMessage : WorkerMessage;
 /// <summary>The scan's result.</summary>
 public sealed record DevicesMessage(IReadOnlyList<ScannedDevice> Devices, IReadOnlyList<ProblemDevice> ProblemDevices) : WorkerMessage;
 
-/// <param name="Done">Bytes, except for the early fake check, which counts records.</param>
+/// <param name="Done">Bytes, except for the early fake check, which counts records, and deleting, which counts files.</param>
 /// <param name="BytesPerSecond">Over the time since the previous progress message; null when not measured.</param>
 public sealed record ProgressMessage(WorkPhase Phase, long Done, long Total, double? BytesPerSecond) : WorkerMessage;
 
@@ -82,6 +88,9 @@ public sealed record ResultMessage(TestResult Result, string JournalPath, bool S
 
 /// <summary>A read-back ended.</summary>
 public sealed record FilesMessage(FileReadResult Result) : WorkerMessage;
+
+/// <summary>Everything a <see cref="DeleteTestFilesCommand"/> named is deleted.</summary>
+public sealed record TestFilesDeletedMessage : WorkerMessage;
 
 /// <summary>Where a test waiting for "Unplug and replug before verifying" stands (design §6.2 step 7). Verify progress follows once the drive is accepted.</summary>
 /// <param name="Blocker">For <see cref="ReplugStep.EjectFailed"/>: the program or service using the drive, if Windows named one.</param>
@@ -120,6 +129,7 @@ public enum WorkPhase
     EarlyCheck,
     Verify,
     ReadFiles,
+    DeleteFiles,
 }
 
 /// <summary>A disk the scan found: its Inspect report, or why it couldn't be read.</summary>
@@ -127,8 +137,9 @@ public enum WorkPhase
 /// <param name="Report">Null if the disk failed or didn't answer in time; then the status is Detected but not working.</param>
 /// <param name="Identity">For a Ready disk, its test volume's identity as read now: what the user confirms, and what <see cref="StartSpec.ConfirmedIdentity"/> sends back (design §5.2).</param>
 /// <param name="TestFolders">The folders of earlier tests at the root of its test volume, such as "FlashProof-20261112-140512-9f3a"; null or empty if there are none.</param>
+/// <param name="DeletableFolders">Those of them whose files FlashProof can delete: this PC has the record of that test, and it ran on this very drive.</param>
 public sealed record ScannedDevice(DiskCandidate Device, VerdictResult? Status, InspectReport? Report, VolumeIdentity? Identity, string? Failure,
-    IReadOnlyList<string>? TestFolders = null);
+    IReadOnlyList<string>? TestFolders = null, IReadOnlyList<string>? DeletableFolders = null);
 
 /// <summary>The codes of <see cref="ErrorMessage"/>.</summary>
 public static class WorkerErrors
@@ -144,6 +155,9 @@ public static class WorkerErrors
     public const string IoFailed = "ioFailed";
     public const string Internal = "internal";
     public const string NothingToCancel = "nothingToCancel";
+
+    /// <summary>A folder of test files that this PC has no record of, or whose test ran on another drive.</summary>
+    public const string NotOurTest = "notOurTest";
 
     /// <summary>An eject when no test is waiting for a replug, or while the worker has the drive open.</summary>
     public const string NothingToEject = "nothingToEject";

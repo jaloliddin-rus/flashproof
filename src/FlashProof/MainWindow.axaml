@@ -7,10 +7,12 @@
         x:DataType="vm:MainViewModel"
         Title="{x:Static app:Text.AppName}"
         Icon="/Assets/FlashProof.ico"
-        Width="900" Height="700" MinWidth="560" MinHeight="480">
+        Width="900" Height="700" MinWidth="560" MinHeight="480"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource PageBrush}">
   <Window.DataTemplates>
     <DataTemplate DataType="vm:HomeViewModel"><views:HomeView /></DataTemplate>
     <DataTemplate DataType="vm:InspectViewModel"><views:InspectView /></DataTemplate>
+    <DataTemplate DataType="vm:DeleteViewModel"><views:DeleteView /></DataTemplate>
     <DataTemplate DataType="vm:ConfirmViewModel"><views:ConfirmView /></DataTemplate>
     <DataTemplate DataType="vm:TestViewModel"><views:TestView /></DataTemplate>
     <DataTemplate DataType="vm:ResultViewModel"><views:ResultView /></DataTemplate>

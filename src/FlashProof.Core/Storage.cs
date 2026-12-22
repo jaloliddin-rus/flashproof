@@ -53,7 +53,7 @@ public interface ITestVolume
 
     void DeleteFile(string path);
 
-    /// <summary>Deletes an empty folder.</summary>
+    /// <summary>Deletes an empty folder; one that is already gone is no error.</summary>
     void DeleteFolder(string path);
 
     /// <summary>

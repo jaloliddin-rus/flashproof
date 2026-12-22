@@ -162,6 +162,79 @@ public sealed class WorkerTests : IAsyncLifetime
         Assert.False(Directory.Exists(Path.Combine(devices.SessionsFolder, "session-2")));
     }
 
+    /// <summary>A stopped test's files are on the drive, next to a file of the user's.</summary>
+    async Task LeaveTestFilesAsync()
+    {
+        devices.Drive = new SimulatedDevice(64 * MiB) { HangAt = 20 * MiB, HangHonoursCancellation = true };
+        devices.Drive.AddExistingFile("photo.jpg", 1 * MiB);
+        input.Send(new StartCommand(Spec()));
+        await devices.Drive.HangReached.WaitAsync(TimeSpan.FromSeconds(30));
+        input.Send(new CancelCommand());
+        Assert.True((await output.Next<ResultMessage>()).Result.TestFilesKept);
+        Assert.Contains(@"FlashProof-session-1\fill_0001.bin", devices.Drive.FileNames);
+    }
+
+    static DeleteTestFilesCommand Delete(params string[] folders) => new(FakeDevices.DriveId, FakeDevices.VolumeGuidPath, folders);
+
+    [Fact]
+    public async Task Deleting_an_earlier_tests_files_leaves_the_users_own()
+    {
+        await LeaveTestFilesAsync();
+
+        input.Send(Delete("FlashProof-session-1"));
+        await output.Next<TestFilesDeletedMessage>();
+
+        Assert.Equal(["photo.jpg"], devices.Drive.FileNames);
+        Assert.Empty(devices.Drive.FolderNames);
+        Assert.True(devices.LifetimeDisposed);
+        var last = output.Seen.OfType<ProgressMessage>().Last(p => p.Phase == WorkPhase.DeleteFiles);
+        Assert.Equal(last.Total, last.Done);
+    }
+
+    [Theory]
+    [InlineData("FlashProof-session-2")] // no record of it on this PC
+    [InlineData(@"FlashProof-..\sessions\session-1")]
+    [InlineData("photo.jpg")]
+    [InlineData("session-1")]
+    [InlineData("")]
+    public async Task Only_a_folder_of_a_recorded_test_can_be_deleted(string folder)
+    {
+        await LeaveTestFilesAsync();
+        int opened = devices.Opened;
+        int files = devices.Drive.FileNames.Count;
+
+        input.Send(Delete("FlashProof-session-1", folder));
+
+        Assert.Equal(WorkerErrors.NotOurTest, (await output.Next<ErrorMessage>()).Code);
+        Assert.Equal(opened, devices.Opened);
+        Assert.Equal(files, devices.Drive.FileNames.Count);
+    }
+
+    [Fact]
+    public async Task Nothing_is_deleted_from_another_drive_than_the_tested_one()
+    {
+        await LeaveTestFilesAsync();
+        int files = devices.Drive.FileNames.Count;
+        devices.Drive.SwapCard(); // another partition table and volume serial, as after a new format
+
+        input.Send(Delete("FlashProof-session-1"));
+
+        Assert.Equal(WorkerErrors.NotOurTest, (await output.Next<ErrorMessage>()).Code);
+        Assert.Equal(files, devices.Drive.FileNames.Count);
+    }
+
+    [Fact]
+    public async Task A_file_the_user_put_in_the_test_folder_stays()
+    {
+        await LeaveTestFilesAsync();
+        devices.Drive.AddExistingFile(@"FlashProof-session-1\mine.txt", 512);
+
+        input.Send(Delete("FlashProof-session-1"));
+
+        Assert.Equal(WorkerErrors.IoFailed, (await output.Next<ErrorMessage>()).Code); // the folder isn't empty
+        Assert.Equal([@"FlashProof-session-1\mine.txt", "photo.jpg"], devices.Drive.FileNames.Order());
+    }
+
     [Fact]
     public async Task Sleep_during_a_test_interrupts_it()
     {

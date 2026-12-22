@@ -49,8 +49,11 @@ public sealed class ResultViewModel : Screen
 
     public string Explanation => Text.Explanation(Verdict, Evidence, outcome.StayedPluggedIn);
 
-    /// <summary>The two passes look good; a fake, lost data or a drive that doesn't store data looks bad; the rest is neither.</summary>
-    public bool IsGood => Verdict.Verdict is Core.Verdict.PassedCapacityConfirmed or Core.Verdict.PassedCapacityNotChecked;
+    /// <summary>Only a confirmed capacity looks good; a fake, lost data or a drive that doesn't store data looks bad; the rest is neither.</summary>
+    public bool IsGood => Verdict.Verdict == Core.Verdict.PassedCapacityConfirmed;
+
+    /// <summary>What was tested works, but the drive can still be a fake: amber, so it isn't taken for a full pass.</summary>
+    public bool IsCaution => Verdict.Verdict == Core.Verdict.PassedCapacityNotChecked;
 
     public bool IsBad => Verdict.Verdict is Core.Verdict.FakeCapacity or Core.Verdict.NotStoringData or Core.Verdict.DataErrors;
 
@@ -70,7 +73,10 @@ public sealed class ResultViewModel : Screen
         : outcome.UnfinishedSession is { } session ? Text.FilesMayRemain(session) : null;
     public IReadOnlyList<SpeedSlice> WriteSlices => Speed.WriteSlices;
     public IReadOnlyList<SpeedSlice> ReadSlices => Speed.ReadSlices;
-    public long ChartBytes => Evidence.PlannedBytes;
+
+    /// <summary>The chart's width in bytes. After a test that ended early it's what was written: over a fake's claimed size, that would be a dot.</summary>
+    public long ChartBytes => Evidence.FillEnd is FillEnd.EarlyFakeCheck or FillEnd.Stopped ? Evidence.WrittenBytes : Evidence.PlannedBytes;
+
     public bool HasChart => WriteSlices.Count > 0 || ReadSlices.Count > 0;
 
     public bool IncludeSerials

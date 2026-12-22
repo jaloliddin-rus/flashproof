@@ -37,6 +37,19 @@ public sealed class MainViewModel : ViewModel
             Coordinator.Scan();
     }
 
+    /// <summary>
+    /// A device was plugged in or removed: the drive list looks again, without a word. Other screens don't, and nothing
+    /// is scanned during an operation (design §5.4). False while a scan runs, which may have looked too early: ask again.
+    /// </summary>
+    public bool DevicesChanged()
+    {
+        if (Coordinator.State == CoordinatorState.Scanning)
+            return false;
+        if (Current is HomeViewModel home && Coordinator.State == CoordinatorState.Idle)
+            home.LookAgain();
+        return true;
+    }
+
     public void ShowInspect(ScannedDevice device) => Current = new InspectViewModel(this, device);
 
     /// <summary>Back to an Inspect screen the user left for the confirmation, with what it read.</summary>
@@ -45,6 +58,8 @@ public sealed class MainViewModel : ViewModel
         Current = inspect;
         inspect.Update(); // it got no changes while another screen showed
     }
+
+    public void ShowDelete(ScannedDevice device) => Current = new DeleteViewModel(this, device);
 
     /// <param name="back">Where Back leads: the screen the user came from.</param>
     public void ShowConfirm(ScannedDevice device, Action back) => Current = new ConfirmViewModel(this, device, back);

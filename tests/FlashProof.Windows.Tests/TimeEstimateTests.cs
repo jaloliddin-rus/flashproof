@@ -81,4 +81,16 @@ public sealed class TimeEstimateTests
         AssertNear(60e9 / 40e6 + 60e9 / 150e6, fastest.TotalSeconds);
         AssertNear(60e9 / 10e6 + 60e9 / 30e6, slowest.TotalSeconds);
     }
+
+    [Theory]
+    [InlineData(61_405_806_592, false)] // 32 min to 2 h 16 min
+    [InlineData(127_000_000_000, false)] // 1 h 7 min to 4 h 42 min
+    [InlineData(255_000_000_000, true)] // 2 h 14 min to 9 h 26 min
+    [InlineData(1_999_900_000_000, true)]
+    public void A_long_test_says_that_a_fake_is_usually_found_much_sooner(long bytes, bool said)
+    {
+        var (fastest, slowest) = TimeEstimate.Expected(bytes);
+
+        Assert.Equal(said, Text.TimeRange(fastest, slowest).EndsWith(" If the drive is a fake, the test usually finds out much sooner, often within an hour or two."));
+    }
 }

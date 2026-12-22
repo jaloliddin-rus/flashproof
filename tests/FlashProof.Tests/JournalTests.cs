@@ -161,6 +161,20 @@ public class JournalTests
         Assert.True(result.TestFilesKept); // kept as evidence
     }
 
+    [Theory]
+    [InlineData(@"FlashProof-s\fill_0001.bin", true)]
+    [InlineData("fill_0001.bin", false)]
+    [InlineData(@"DCIM\photo.jpg", false)]
+    [InlineData(@"FlashProof-s\..\photo.jpg", false)]
+    [InlineData(@"C:\Windows\notepad.exe", false)]
+    public void A_record_that_lists_a_file_outside_its_own_folder_deletes_nothing(string file, bool allowed)
+    {
+        var journal = new Journal { SessionId = "s", Identity = Identity, Files = { new TestFileEntry { Name = file } } };
+
+        Assert.Equal(allowed, Leftovers.BelongTo(Identity with { MediaChangeCount = 9 }, journal)); // plugged in again since
+        Assert.False(Leftovers.BelongTo(Identity with { PartitionTableId = "MBR:12345678" }, journal));
+    }
+
     public static TheoryData<VolumeIdentity> ChangedIdentities() => new()
     {
         Identity with { DeviceInstanceId = @"USBSTOR\DISK&VEN_SANDISK\4C54" },

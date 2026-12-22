@@ -8,6 +8,7 @@ namespace FlashProof.ViewModels;
 public sealed class HomeViewModel : Screen
 {
     readonly MainViewModel main;
+    bool lookingAgain;
 
     public HomeViewModel(MainViewModel main)
     {
@@ -20,17 +21,26 @@ public sealed class HomeViewModel : Screen
 
     public IReadOnlyList<DeviceCard> Cards { get; private set; }
 
-    public bool IsScanning => main.Coordinator.State == CoordinatorState.Scanning;
+    /// <summary>A scan the user asked for. While the list only looks again, it stays as it is.</summary>
+    public bool IsScanning => main.Coordinator.State == CoordinatorState.Scanning && !lookingAgain;
 
-    public bool CanRefresh => main.Coordinator.State == CoordinatorState.Idle;
+    public bool CanRefresh => !IsScanning;
 
     public bool ShowNoDrives => !IsScanning && main.Coordinator.Devices is not null && Cards.Count == 0;
 
     public string? Error => main.Coordinator.Error is { } e && !IsScanning ? e.Text : null;
 
+    public void LookAgain()
+    {
+        lookingAgain = true;
+        main.Coordinator.Scan();
+    }
+
     public override void Update()
     {
-        Cards = BuildCards();
+        var cards = BuildCards();
+        if (!cards.Select(c => c.Look).SequenceEqual(Cards.Select(c => c.Look))) // the same cards stay, so a button keeps the keyboard focus
+            Cards = cards;
         base.Update();
     }
 
@@ -40,31 +50,41 @@ public sealed class HomeViewModel : Screen
             return [];
         return
         [
-            .. found.Devices.Select(d => new DeviceCard(d, () => main.ShowInspect(d), () => main.ShowConfirm(d, main.ShowHome))),
+            .. found.Devices.Select(d => new DeviceCard(d, () => main.ShowInspect(Latest(d)), () => main.ShowConfirm(Latest(d), main.ShowHome), () => main.ShowDelete(Latest(d)))),
             .. found.ProblemDevices.Select(p => new DeviceCard(p)),
         ];
     }
+
+    /// <summary>The drive as the last scan found it: a card can stay while its drive was unplugged and plugged back in.</summary>
+    ScannedDevice Latest(ScannedDevice device) =>
+        main.Coordinator.Devices?.Devices.FirstOrDefault(d => d.Device.InstanceId == device.Device.InstanceId) ?? device;
 }
 
 /// <summary>One drive on the home screen.</summary>
 public sealed partial class DeviceCard
 {
-    public DeviceCard(ScannedDevice device, Action inspect, Action test)
+    readonly string id;
+
+    public DeviceCard(ScannedDevice device, Action inspect, Action test, Action delete)
     {
+        id = device.Device.InstanceId;
         Name = DisplayName(device);
-        (Status, Advice) = Text.DeviceStatus(device.Status, device.TestFolders);
+        (Status, Advice) = Text.DeviceStatus(device);
         if (device.Failure is { } failure)
             Advice = $"{Advice} ({failure})";
         if (device.Report?.Disk is { MediaPresent: true } disk)
             Summary = Text.CardSummary(disk.Size, Eligibility.TestVolume(disk));
         IsReady = device.Status is null && device.Identity is not null;
         CanInspect = device.Report is not null;
+        CanDelete = device.DeletableFolders?.Count > 0;
         InspectCommand = new Command(inspect);
         TestCommand = new Command(test);
+        DeleteCommand = new Command(delete);
     }
 
     public DeviceCard(ProblemDevice device)
     {
+        id = device.InstanceId;
         Name = Clean(device.Name);
         (Status, Advice) = Text.ProblemDeviceStatus(device.ProblemCode);
     }
@@ -76,8 +96,21 @@ public sealed partial class DeviceCard
     public bool IsReady { get; }
     public bool IsNotWorking => Status == Text.StatusNotWorking;
     public bool CanInspect { get; }
+
+    /// <summary>An earlier test's files are on it, and FlashProof can delete them.</summary>
+    public bool CanDelete { get; }
+
     public Command? InspectCommand { get; }
     public Command? TestCommand { get; }
+    public Command? DeleteCommand { get; }
+
+    /// <summary>The device, and everything the card shows.</summary>
+    public object Look => (id, Name, Summary, Status, Advice, IsReady, CanInspect, CanDelete);
+
+    // For a screen reader: the buttons read the same on every drive.
+    public string InspectName => Text.ButtonFor(Text.Inspect, Name, Summary);
+    public string TestName => Text.ButtonFor(Text.FullTest, Name, Summary);
+    public string DeleteName => Text.ButtonFor(Text.DeleteTestFiles, Name, Summary);
 
     /// <summary>
     /// "SanDisk 3.2Gen1" rather than Windows' " USB  SanDisk 3.2Gen1 USB Device": the drive's own vendor and product,

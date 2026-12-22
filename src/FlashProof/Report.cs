@@ -103,7 +103,7 @@ public static class Report
             Line(Text.ReportSize, Text.BothUnits(disk.Size));
         if (!readBacks.Any(r => r.Files.DriveLost)) // then what the scan said about it is no longer true
         {
-            var (status, advice) = Text.DeviceStatus(report.Status, device.TestFolders);
+            var (status, advice) = Text.DeviceStatus(device);
             Line(Text.ReportStatus, status);
             if (advice.Length > 0)
                 Line("", advice);

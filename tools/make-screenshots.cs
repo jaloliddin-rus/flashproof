@@ -70,8 +70,9 @@ void Pump(Func<bool> until)
     Dispatcher.UIThread.RunJobs();
 }
 
-// Renders the window at `height`, keeps its top `crop` pixels (the fake's chart spans the claimed 2 TB, so it's cut
-// off), and draws a thin gray border (GitHub's #d0d7de) so the white screen stands out on a white page.
+// Renders the window at `height`, keeps its top `crop` pixels, and draws a thin gray border (GitHub's #d0d7de) so the
+// light gray screen stands out on a white page. Inspect and the results have their buttons in a bar at the window's
+// bottom, so there the height is what the page needs and nothing is cropped.
 void Shot(string name, double height, int crop)
 {
     Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
@@ -116,7 +117,7 @@ Pump(() => coordinator.Devices is not null);
 Shot("home", 620, 500);
 
 main.ShowInspect(sandisk);
-Shot("inspect", 820, 724);
+Shot("inspect", 641, 641);
 Home();
 
 // The SanDisk, a third of the way through writing.
@@ -155,7 +156,7 @@ var passResult = new TestResult
 };
 worker.Emit(new ResultMessage(passResult, "journal.json"));
 Pump(() => main.Current is ResultViewModel);
-Shot("result-pass", 1000, 878);
+Shot("result-pass", 793, 793);
 Home();
 
 // The fake: the early check fires after 33 GiB; everything written is read back; the test files are kept.
@@ -180,7 +181,7 @@ main.StartTest(fake, new StartSpec("20261114-104000-3c4d", fkCand.InstanceId, fk
 Pump(() => main.Current is TestViewModel);
 worker.Emit(new ResultMessage(fakeResult, "journal.json"));
 Pump(() => main.Current is ResultViewModel);
-Shot("result-fake", 1100, 530);
+Shot("result-fake", 949, 949);
 
 sealed class StepClock(DateTimeOffset start) : TimeProvider
 {

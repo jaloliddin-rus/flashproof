@@ -45,6 +45,8 @@ internal static partial class Native
     public const uint FileReadOnlyVolume = 0x0008_0000;
 
     // Win32 error codes this layer acts on.
+    public const int ErrorFileNotFound = 2;
+    public const int ErrorPathNotFound = 3;
     public const int ErrorAccessDenied = 5;
     public const int ErrorInvalidFunction = 1;
     public const int ErrorHandleEof = 38;

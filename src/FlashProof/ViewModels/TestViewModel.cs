@@ -12,6 +12,7 @@ public sealed class TestViewModel : Screen
     readonly TimeEstimate estimate;
     readonly bool replug;
     ProgressMessage? lastProgress, bytesProgress;
+    ReplugMessage? lastReplug;
     bool confirmingStop, closing;
     string? error;
 
@@ -57,14 +58,20 @@ public sealed class TestViewModel : Screen
 
     public string PhaseText => IsReplugging ? Text.ReplugPhase : lastProgress is { } p ? Text.Phase(p.Phase, replug) : Text.Starting;
 
+    /// <summary>The last step. It's the only one a screen reader is told about: while writing, the text changes after every file.</summary>
+    public bool IsReadingBack => lastProgress?.Phase == WorkPhase.Verify;
+
     /// <summary>Waiting for the user to unplug the drive and plug it back in.</summary>
     public bool IsReplugging => Testing && Coordinator.Replug is not null;
 
     public string ReplugText => Coordinator.Replug is { } r ? Text.Replug(r, Name) : "";
 
+    /// <summary>Which of two equal lines shows it. They swap when the same answer comes again: a screen reader is only told of a text that is new.</summary>
+    public bool ReplugLine2 { get; private set; }
+
     public bool CanEject => IsReplugging && Coordinator.Replug?.Step is ReplugStep.ReadyToEject or ReplugStep.EjectFailed;
 
-    public double Fraction => bytesProgress is { Total: > 0 } p ? (double)p.Done / p.Total : 0;
+    public double Percent => bytesProgress is { Total: > 0 } p ? 100.0 * p.Done / p.Total : 0;
 
     public string DoneText => bytesProgress is { } p ? Text.Done(p.Done, p.Total) : "";
 
@@ -136,6 +143,12 @@ public sealed class TestViewModel : Screen
                 bytesProgress = p;
             if (p.Phase == WorkPhase.Write)
                 ChartBytes = p.Total;
+        }
+        if (Coordinator.Replug is { } r && !ReferenceEquals(r, lastReplug))
+        {
+            if (r == lastReplug) // the same answer as before, but a new one: "Eject now" failed again, or another wrong drive
+                ReplugLine2 = !ReplugLine2;
+            lastReplug = r;
         }
         if (Coordinator.State == CoordinatorState.Idle && Coordinator.Error is { } e)
             error = Text.TestRefused(e.Text);

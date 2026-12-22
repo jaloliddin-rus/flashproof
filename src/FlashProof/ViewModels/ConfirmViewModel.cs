@@ -28,7 +28,7 @@ public sealed class ConfirmViewModel : Screen
         Scope = Text.Scope(planned, disk.Size);
         var (fastest, slowest) = TimeEstimate.Expected(planned);
         TimeRange = Text.TimeRange(fastest, slowest);
-        EarlierTestFiles = Text.EarlierTestFiles(device.TestFolders);
+        EarlierTestFiles = Text.EarlierTestFiles(device.TestFolders, device.DeletableFolders);
         BackCommand = new Command(back);
         StartCommand = new Command(Start);
     }
@@ -40,6 +40,9 @@ public sealed class ConfirmViewModel : Screen
     public string? EarlierTestFiles { get; }
     public Command BackCommand { get; }
     public Command StartCommand { get; }
+
+    /// <summary>For a screen reader: the last thing it says before the drive is written to.</summary>
+    public string StartName => Text.ButtonFor(Text.StartTest, DeviceLine);
 
     public bool BackedUp
     {

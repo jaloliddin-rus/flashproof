@@ -6,47 +6,101 @@
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-          <SolidColorBrush x:Key="CardBrush" Color="#f5f5f3" />
-          <SolidColorBrush x:Key="CardBorderBrush" Color="#e0dfdb" />
-          <SolidColorBrush x:Key="MutedBrush" Color="#52514e" />
+          <SolidColorBrush x:Key="PageBrush" Color="#f3f3f3" />
+          <SolidColorBrush x:Key="CardBrush" Color="#fbfbfb" />
+          <SolidColorBrush x:Key="CardBorderBrush" Color="#e5e5e5" />
+          <SolidColorBrush x:Key="MutedBrush" Color="#5d5d5d" />
           <SolidColorBrush x:Key="GoodBrush" Color="#0f7b0f" />
+          <SolidColorBrush x:Key="CautionBrush" Color="#9d5d00" />
           <SolidColorBrush x:Key="BadBrush" Color="#c42b1c" />
           <SolidColorBrush x:Key="NoticeBrush" Color="#fff4ce" />
+          <!-- Buttons: an outline tells an ordinary button from one that can't be pressed -->
+          <SolidColorBrush x:Key="ButtonBackground" Color="#ffffff" />
+          <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#f6f6f6" />
+          <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#f0f0f0" />
+          <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#f5f5f5" />
+          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5c000000" />
+          <SolidColorBrush x:Key="ButtonBorderBrush" Color="#bfbfbf" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#bfbfbf" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#bfbfbf" />
+          <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#e0e0e0" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#186ebe" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#004e98" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="#f5f5f5" />
+          <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="#5c000000" />
+          <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="#e0e0e0" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="CardBrush" Color="#262625" />
-          <SolidColorBrush x:Key="CardBorderBrush" Color="#3a3a38" />
-          <SolidColorBrush x:Key="MutedBrush" Color="#c3c2b7" />
+          <SolidColorBrush x:Key="PageBrush" Color="#202020" />
+          <SolidColorBrush x:Key="CardBrush" Color="#2b2b2b" />
+          <SolidColorBrush x:Key="CardBorderBrush" Color="#3a3a3a" />
+          <SolidColorBrush x:Key="MutedBrush" Color="#c5c5c5" />
           <SolidColorBrush x:Key="GoodBrush" Color="#6ccb5f" />
+          <SolidColorBrush x:Key="CautionBrush" Color="#fce100" />
           <SolidColorBrush x:Key="BadBrush" Color="#ff99a4" />
           <SolidColorBrush x:Key="NoticeBrush" Color="#433519" />
+          <!-- Buttons: an outline tells an ordinary button from one that can't be pressed -->
+          <SolidColorBrush x:Key="ButtonBackground" Color="#12ffffff" />
+          <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1affffff" />
+          <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0affffff" />
+          <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#08ffffff" />
+          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5dffffff" />
+          <SolidColorBrush x:Key="ButtonBorderBrush" Color="#33ffffff" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#33ffffff" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#33ffffff" />
+          <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#18ffffff" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#1b6bb7" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#175c9e" />
+          <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="#08ffffff" />
+          <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="#5dffffff" />
+          <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="#18ffffff" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
   </Application.Resources>
 
   <Application.Styles>
-    <FluentTheme />
+    <!-- Always blue, not the user's Windows color: that can be red, like a warning, or too light for white text -->
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Light" Accent="#005fb8" />
+        <ColorPaletteResources x:Key="Dark" Accent="#1a73c8" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
     <Style Selector="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap" />
       <Setter Property="FontSize" Value="15" />
       <Setter Property="LineHeight" Value="22" />
     </Style>
     <Style Selector="TextBlock.h1">
+      <Setter Property="AutomationProperties.HeadingLevel" Value="1" />
       <Setter Property="FontSize" Value="26" />
       <Setter Property="LineHeight" Value="34" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="TextBlock.h2">
+      <Setter Property="AutomationProperties.HeadingLevel" Value="2" />
       <Setter Property="FontSize" Value="18" />
       <Setter Property="LineHeight" Value="26" />
       <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <!-- MainWindow gives these the keyboard focus when they appear or change, so a screen reader says them; Tab skips them -->
+    <Style Selector="TextBlock.h1, TextBlock.spoken">
+      <Setter Property="Focusable" Value="True" />
+      <Setter Property="IsTabStop" Value="False" />
+    </Style>
+    <!-- A screen reader would read a bar without a name, at 0%; the text beside it says what is going on -->
+    <Style Selector="ProgressBar:indeterminate">
+      <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
     </Style>
     <Style Selector="TextBlock.muted">
       <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
     </Style>
     <Style Selector="TextBlock.good">
       <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
+    </Style>
+    <Style Selector="TextBlock.caution">
+      <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
     </Style>
     <Style Selector="TextBlock.bad">
       <Setter Property="Foreground" Value="{DynamicResource BadBrush}" />
@@ -71,6 +125,19 @@
       <Setter Property="Margin" Value="32,24,32,32" />
       <Setter Property="MaxWidth" Value="780" />
       <Setter Property="Spacing" Value="16" />
+    </Style>
+    <!-- A screen's buttons, under the part that scrolls: always visible -->
+    <Style Selector="Border.bar">
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Border.bar > :is(Panel)">
+      <Setter Property="Margin" Value="32,12" />
+      <Setter Property="MaxWidth" Value="780" />
+    </Style>
+    <Style Selector="Border.bar WrapPanel">
+      <Setter Property="ItemSpacing" Value="8" />
+      <Setter Property="LineSpacing" Value="8" />
     </Style>
   </Application.Styles>
 </Application>

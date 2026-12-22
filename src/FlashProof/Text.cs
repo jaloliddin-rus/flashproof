@@ -25,11 +25,14 @@ public static class Text
     public const string Yes = "Yes";
     public const string No = "No";
 
+    /// <summary>A button's name for a screen reader, where its words alone don't say what it's for: "Full test, SanDisk 3.2Gen1, 61.5 GB · E: Ventoy".</summary>
+    public static string ButtonFor(string button, params string[] what) => string.Join(", ", [button, .. what.Where(w => w.Length > 0)]);
+
     // ---- Home ----
     public const string HomeTitle = "Your drives and cards";
     public const string Refresh = "Refresh";
     public const string Scanning = "Looking for drives and cards…";
-    public const string NoDrives = "No USB drives or memory cards found. Plug one in, then press Refresh. For a card in a laptop's own slot, use a USB card reader: some built-in slots aren't found yet.";
+    public const string NoDrives = "No USB drives or memory cards found. Plug one in, and it appears here by itself. For a card in a laptop's own slot, use a USB card reader: some built-in slots aren't found yet.";
     public const string HomeHint = "Inspect only reads. The Full test writes to the free space, then checks every byte.";
 
     public const string StatusReady = "Ready to test";
@@ -106,12 +109,11 @@ public static class Text
     };
 
     /// <summary>The same, with the files an earlier test left. When the drive is too full to test, those are what to delete, not the user's own files.</summary>
-    /// <param name="testFolders"><see cref="ScannedDevice.TestFolders"/>.</param>
-    public static (string Status, string Advice) DeviceStatus(VerdictResult? status, IReadOnlyList<string>? testFolders)
+    public static (string Status, string Advice) DeviceStatus(ScannedDevice device)
     {
-        var (title, advice) = DeviceStatus(status);
-        bool full = status?.CantTestReason == CantTestReason.NotEnoughFreeSpace;
-        if (EarlierTestFiles(testFolders) is not { } files || (status is not null && !full)) // a write-protected drive's can't be deleted
+        var (title, advice) = DeviceStatus(device.Status);
+        bool full = device.Status?.CantTestReason == CantTestReason.NotEnoughFreeSpace;
+        if (EarlierTestFiles(device.TestFolders, device.DeletableFolders) is not { } files || (device.Status is not null && !full)) // a write-protected drive's can't be deleted
             return (title, advice);
         if (full)
             advice = TooFull;
@@ -127,9 +129,12 @@ public static class Text
     };
 
     /// <summary>What an earlier test left on the drive because it stopped or found a problem (design §5.3); null if nothing.</summary>
-    public static string? EarlierTestFiles(IReadOnlyList<string>? folders) => folders switch
+    /// <param name="deletable">Those of them that "Delete test files" can delete. If it isn't all of them, the user is told how to do it by hand.</param>
+    public static string? EarlierTestFiles(IReadOnlyList<string>? folders, IReadOnlyList<string>? deletable = null) => folders switch
     {
         null or [] => null,
+        [var folder] when deletable?.Count == 1 => $"An earlier test left its files on this drive, in the folder {folder}. \"{DeleteTestFiles}\" in the list of drives removes them and frees their space.",
+        _ when deletable?.Count == folders.Count => $"Earlier tests left their files on this drive, in {folders.Count} folders whose names start with FlashProof-. \"{DeleteTestFiles}\" in the list of drives removes them and frees their space.",
         [var folder] => $"An earlier test left its files on this drive, in the folder {folder}. Delete that folder to free its space, then press Refresh in the list of drives.",
         _ => $"Earlier tests left their files on this drive, in {folders.Count} folders whose names start with FlashProof-. Delete those folders to free their space, then press Refresh in the list of drives.",
     };
@@ -385,6 +390,7 @@ public static class Text
     // ---- The confirmation screen (design §5.3, §6.2 step 1) ----
     public const string ConfirmTitle = "Before the Full test";
     public const string ConfirmBackedUp = "My files on this drive are backed up";
+    public const string ConfirmFirst = $"To start, first tick \"{ConfirmBackedUp}\".";
     public const string StartTest = "Start the Full test";
     public const string FakeDamageWarning = "If this drive is fake or failing, writing to it can damage the files on it. The test also overwrites the free space, so deleted files can't be recovered afterwards.";
     public const string StayPluggedIn = "Leave the drive plugged in until the test ends. FlashProof keeps the PC awake meanwhile, but closing a laptop's lid can still stop the test.";
@@ -414,8 +420,27 @@ public static class Text
             : $"{will} The capacity check needs about {Percent(VerdictEngine.CapacityCoverage)}: free up more space to include it.";
     }
 
+    /// <summary>The expected time (design §6.2 step 1). A long one could put people off testing a fake, so it says that those are found sooner.</summary>
     public static string TimeRange(TimeSpan fastest, TimeSpan slowest) =>
-        $"Expected time: about {Duration(fastest)} to {Duration(slowest)}. A slow card can take longer; the estimate gets better once the test is running.";
+        $"Expected time: about {Duration(fastest)} to {Duration(slowest)}. A slow card can take longer; the estimate gets better once the test is running." +
+        (fastest.TotalHours > 2 ? " If the drive is a fake, the test usually finds out much sooner, often within an hour or two." : "");
+
+    // ---- Deleting an earlier test's files (design §5.3) ----
+    public const string DeleteTestFiles = "Delete test files";
+
+    public static string WhatIsDeleted(IReadOnlyList<string> folders) => folders is [var folder]
+        ? $"This deletes only the files that an earlier FlashProof test wrote, in the folder {folder}. Your own files stay."
+        : $"This deletes only the files that earlier FlashProof tests wrote, in {folders.Count} folders whose names start with FlashProof-. Your own files stay.";
+
+    public const string DeleteWarning = "If this drive could be fake or failing and holds files you need, copy them off first: deleting changes the drive too.";
+
+    public static string DeleteProgress(long done, long total) => $"Deleted {done} of {total} test files…";
+
+    public const string StoppingDelete = "Stopping…";
+    public const string TestFilesDeleted = "The test files are deleted, and their space is free again.";
+    public const string DeleteStopped = "Stopped. Some of the test files may still be on the drive.";
+
+    public static string DeleteFailed(string why) => $"Not everything could be deleted. {why} Go back to your drives to try again, or delete the folder in File Explorer.";
 
     // ---- The test (design §6.5, §5.4) ----
     public static string Testing(string name) => $"Testing {name}";
@@ -510,11 +535,11 @@ public static class Text
     /// <param name="layoutChanged">The drive damaged its own file system (<see cref="TestEvidence.LayoutChanged"/>), so the folder may be out of reach.</param>
     public static string FilesKept(string sessionId, bool layoutChanged = false) => layoutChanged
         ? $"The test files are still on the drive, in the folder FlashProof-{sessionId}, but the drive's damaged file system may not let you reach them. If you need any files from this drive, don't format it: try a file-recovery program or service first."
-        : $"The test files are still on the drive, in the folder FlashProof-{sessionId}. Delete that folder before you test again.";
+        : $"The test files are still on the drive, in the folder FlashProof-{sessionId}. Delete them before you test again: FlashProof's list of drives has a button for it.";
 
     /// <summary>The test ended without a result, so nobody knows whether it had written files or deleted them.</summary>
     public static string FilesMayRemain(string sessionId) =>
-        $"Test files may still be on the drive, in the folder FlashProof-{sessionId}. If you find that folder, delete it before you test again.";
+        $"Test files may still be on the drive, in the folder FlashProof-{sessionId}. If they are, FlashProof's list of drives has a button that deletes them.";
 
     public static string? FilesKeptOrNull(TestResult r) => r.TestFilesKept ? FilesKept(r.SessionId, r.Evidence.LayoutChanged) : null;
 

@@ -133,7 +133,7 @@ public sealed class FullTestRunner
         identity = request.ConfirmedIdentity;
         tag = TestRecord.SessionTag(request.Seed);
         sampleState = request.Seed ^ 0x5A5A_5A5A_5A5A_5A5AUL;
-        folder = "FlashProof-" + request.SessionId;
+        folder = Leftovers.Folder(request.SessionId);
         journal = new Journal { SessionId = request.SessionId, Seed = request.Seed, Identity = request.ConfirmedIdentity };
         writeSpeed = new SpeedMeter(options.SpeedSliceBytes, s => observer?.Slice(TestPhase.Write, s));
         readSpeed = new SpeedMeter(options.SpeedSliceBytes, s => observer?.Slice(TestPhase.Verify, s));

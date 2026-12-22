@@ -22,7 +22,7 @@ public sealed class InspectViewModel : Screen
         this.device = device;
         report = device.Report ?? throw new ArgumentException("Inspect needs the drive's report.", nameof(device));
         Name = DeviceCard.DisplayName(device);
-        (Status, StatusAdvice) = Text.DeviceStatus(device.Status, device.TestFolders);
+        (Status, StatusAdvice) = Text.DeviceStatus(device);
         Volumes = [.. report.Disk.Volumes.Select(v => new VolumeRow(v, () => Read(v)))];
         Events = EventRows(report.Events ?? []);
         BackCommand = new Command(main.ShowHome);
@@ -144,6 +144,9 @@ public sealed class InspectViewModel : Screen
 
     public bool CanTest => IsReady && !DriveLost && main.Coordinator.State == CoordinatorState.Idle;
 
+    /// <summary>For a screen reader: a read can bring up this warning above the result that is said.</summary>
+    public string TestName => Text.ButtonFor(Text.FullTest, ShowCopyFirstAdvice ? Text.CopyFirstAdvice : "");
+
     /// <summary>A read-back runs. The ways off this screen are hidden meanwhile: Stop and the watchdog's notices are only here.</summary>
     public bool IsReading => reading is not null;
 
@@ -161,11 +164,14 @@ public sealed class InspectViewModel : Screen
 
     public bool CanRead => MediaPresent && !DriveLost && main.Coordinator.State == CoordinatorState.Idle;
 
-    public double ReadFraction => main.Coordinator.Progress is { Phase: WorkPhase.ReadFiles, Total: > 0 } p ? (double)p.Done / p.Total : 0;
+    public double ReadPercent => main.Coordinator.Progress is { Phase: WorkPhase.ReadFiles, Total: > 0 } p ? 100.0 * p.Done / p.Total : 0;
 
     public string ReadProgress => main.Coordinator.Progress is { Phase: WorkPhase.ReadFiles } p ? Text.ReadProgress(p.Done, p.Total) : Text.Starting;
 
     public string? ReadMessage => readMessage;
+
+    /// <summary>What the read found is news only then, not when the user comes back from the confirmation.</summary>
+    public bool ReadJustEnded { get; private set; }
 
     public IReadOnlyList<string> UnreadableFiles => files is null ? [] : [.. files.Unreadable.Select(Text.Unreadable)];
 
@@ -180,8 +186,10 @@ public sealed class InspectViewModel : Screen
 
     public override void Update()
     {
+        ReadJustEnded = false;
         if (reading is not null && main.Coordinator.State == CoordinatorState.Idle)
         {
+            ReadJustEnded = true;
             files = main.Coordinator.Files;
             if (files is not null)
             {
@@ -204,6 +212,9 @@ public sealed class InspectViewModel : Screen
 
         public VolumeInfo Volume { get; } = volume;
         public string Title { get; } = Text.Volume(volume);
+
+        /// <summary>For a screen reader: the button reads the same on every partition.</summary>
+        public string ReadName => Text.ButtonFor(Text.ReadAllFiles, Title);
         public bool HasFileSystem => Volume.FileSystem.Length > 0;
         public Command ReadCommand { get; } = new(read);
 

@@ -1,0 +1,58 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="using:FlashProof"
+             xmlns:vm="using:FlashProof.ViewModels"
+             x:Class="FlashProof.Views.DeleteView"
+             x:DataType="vm:DeleteViewModel">
+  <Grid RowDefinitions="*,Auto">
+    <ScrollViewer>
+      <StackPanel Classes="page">
+        <TextBlock Classes="h1" Text="{x:Static app:Text.DeleteTestFiles}" />
+        <Border Classes="card">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="h2" Text="{Binding DeviceLine}" />
+            <TextBlock Text="{Binding WhatIsDeleted}" />
+          </StackPanel>
+        </Border>
+        <Border Classes="notice" IsVisible="{Binding IsAsking}">
+          <TextBlock Text="{x:Static app:Text.DeleteWarning}" />
+        </Border>
+        <TextBlock Classes="spoken" FontWeight="SemiBold" Text="{Binding Outcome}" IsVisible="{Binding Outcome, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="1" Classes="bar">
+      <StackPanel Spacing="12">
+        <StackPanel Spacing="8" IsVisible="{Binding IsDeleting}">
+          <ProgressBar AutomationProperties.Name="{x:Static app:Text.DeleteTestFiles}" Minimum="0" Maximum="100" Value="{Binding Percent}" Height="8" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding Progress}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="{x:Static app:Text.Stop}" Command="{Binding StopCommand}" IsVisible="{Binding CanStop}" />
+          </Grid>
+          <!-- The watchdog and Stop (design §5.4), as on the test screen -->
+          <Border Classes="notice" IsVisible="{Binding IsNotResponding}">
+            <StackPanel Spacing="10">
+              <TextBlock Classes="spoken" FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.NotResponding}" /></TextBlock>
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="{x:Static app:Text.KeepWaiting}" Command="{Binding KeepWaitingCommand}" />
+                <Button Content="{x:Static app:Text.Stop}" Command="{Binding StopCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsStopping}">
+            <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
+            <TextBlock Classes="spoken" Text="{x:Static app:Text.StoppingDelete}" />
+          </StackPanel>
+          <Border Classes="notice" IsVisible="{Binding IsStuck}">
+            <TextBlock Classes="bad spoken" Text="{Binding StuckText, StringFormat='! {0}'}" FontWeight="SemiBold" />
+          </Border>
+        </StackPanel>
+        <WrapPanel IsVisible="{Binding !IsDeleting}">
+          <Button Content="{x:Static app:Text.BackToDrives}" Command="{Binding BackCommand}" />
+          <Button Classes="accent" Content="{x:Static app:Text.DeleteTestFiles}" AutomationProperties.Name="{Binding DeleteName}" Command="{Binding DeleteCommand}"
+                  IsVisible="{Binding IsAsking}" IsEnabled="{Binding CanDelete}" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

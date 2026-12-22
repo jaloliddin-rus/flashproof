@@ -88,7 +88,7 @@ public sealed class ReportTests
         string report = Report.Build("SanDisk 3.2Gen1", SanDisk(), outcome, includeSerials: false, Now);
 
         Assert.Contains("Errors:    none" + Environment.NewLine + "Files:     The test files are still on the drive, in the folder FlashProof-20261112-130500-9f3a. " +
-            "Delete that folder before you test again.", report);
+            "Delete them before you test again: FlashProof's list of drives has a button for it.", report);
     }
 
     [Fact]
@@ -161,7 +161,7 @@ public sealed class ReportTests
         string report = Report.Build("SanDisk 3.2Gen1", SanDisk(), TestOutcome.WithoutResult(InterruptReason.Cancelled, "20261222-080000-9f3a"), includeSerials: false, Now);
 
         Assert.Contains("Files:     Test files may still be on the drive, in the folder FlashProof-20261222-080000-9f3a. " +
-            "If you find that folder, delete it before you test again.", report);
+            "If they are, FlashProof's list of drives has a button that deletes them.", report);
         Assert.Contains("Session:   20261222-080000-9f3a", report);
         Assert.Contains("App:       FlashProof ", report);
     }
@@ -357,7 +357,7 @@ public sealed class ReportTests
     [Fact]
     public void Each_status_on_the_drive_list_comes_with_what_to_do()
     {
-        Assert.Equal((Text.StatusReady, ""), Text.DeviceStatus(null));
+        Assert.Equal((Text.StatusReady, ""), Text.DeviceStatus((VerdictResult?)null));
         Assert.Equal(Text.StatusNoCard, Text.DeviceStatus(new VerdictResult(Verdict.NoCardInReader, CapacityResult.NotChecked, 0)).Status);
         var ssd = Text.DeviceStatus(new VerdictResult(Verdict.CantTest, CapacityResult.NotChecked, 0, CantTestReason: CantTestReason.ExternalSsdOrHardDrive));
         Assert.Equal(Text.StatusNotSupported, ssd.Status);
@@ -399,7 +399,7 @@ public sealed class ReportTests
         const string Two = "Earlier tests left their files on this drive, in 2 folders whose names start with FlashProof-. Delete those folders to free their space, then press Refresh in the list of drives.";
         var ready = SanDisk();
         var full = SanDisk(EligibilityTests.SanDisk(volumes: [EligibilityTests.Ventoy(free: 68_600_000)]));
-        string Advice(ScannedDevice device) => new DeviceCard(device, () => { }, () => { }).Advice;
+        string Advice(ScannedDevice device) => new DeviceCard(device, () => { }, () => { }, () => { }).Advice;
 
         Assert.Equal("", Advice(ready));
         Assert.Equal("", Advice(ready with { TestFolders = [] }));
@@ -412,6 +412,15 @@ public sealed class ReportTests
         string report = Report.BuildInspect("SanDisk 3.2Gen1", leftovers, readBacks: [], includeSerials: false, Now);
         Assert.Contains($"Status:    Can't test{Environment.NewLine}           Less than 268 MB is free. {One}{Environment.NewLine}", report);
         Assert.DoesNotContain("Copy some files off", report);
+
+        // FlashProof can delete them itself, if it can delete all of them.
+        const string Button = "\"Delete test files\" in the list of drives removes them and frees their space.";
+        var deletable = leftovers with { DeletableFolders = ["FlashProof-a"] };
+        Assert.Equal($"Less than 268 MB is free. An earlier test left its files on this drive, in the folder FlashProof-a. {Button}", Advice(deletable));
+        Assert.EndsWith(Button, Advice(ready with { TestFolders = ["FlashProof-a", "FlashProof-b"], DeletableFolders = ["FlashProof-a", "FlashProof-b"] }));
+        Assert.Equal(Two, Advice(ready with { TestFolders = ["FlashProof-a", "FlashProof-b"], DeletableFolders = ["FlashProof-a"] }));
+        Assert.True(new DeviceCard(deletable, () => { }, () => { }, () => { }).CanDelete);
+        Assert.False(new DeviceCard(leftovers, () => { }, () => { }, () => { }).CanDelete);
 
         // Nothing can be deleted from a write-protected drive.
         var locked = SanDisk() with { Status = new VerdictResult(Verdict.WriteProtected, CapacityResult.NotChecked, 0), TestFolders = ["FlashProof-a"] };

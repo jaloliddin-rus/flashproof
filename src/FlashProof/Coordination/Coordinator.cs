@@ -11,6 +11,7 @@ public enum CoordinatorState
     Idle,
     Scanning,
     ReadingFiles,
+    DeletingTestFiles,
     Testing,
 
     /// <summary>The user pressed Stop: the worker was asked to cancel, and is killed if it hasn't ended in 10 s (design §5.4).</summary>
@@ -91,6 +92,9 @@ public sealed class Coordinator : IDisposable
     /// <summary>The last read-back's result.</summary>
     public FileReadResult? Files { get; private set; }
 
+    /// <summary>The last deletion of test files deleted all it was asked to.</summary>
+    public bool TestFilesDeleted { get; private set; }
+
     /// <summary>
     /// While the running test waits for "Unplug and replug before verifying" (design §6.2 step 7), where that stands;
     /// null otherwise. The wait is the user's, so it isn't a stall: only the heartbeat is watched meanwhile.
@@ -111,6 +115,10 @@ public sealed class Coordinator : IDisposable
     /// <summary>Inspect's optional read-back of every file on one volume (design §6.3).</summary>
     public void ReadFiles(string deviceInstanceId, string volumeGuidPath) =>
         Begin(CoordinatorState.ReadingFiles, new ReadFilesCommand(deviceInstanceId, volumeGuidPath));
+
+    /// <summary>Deletes what earlier tests left on a drive, which the user confirmed (design §5.3).</summary>
+    public void DeleteTestFiles(string deviceInstanceId, string volumeGuidPath, IReadOnlyList<string> folders) =>
+        Begin(CoordinatorState.DeletingTestFiles, new DeleteTestFilesCommand(deviceInstanceId, volumeGuidPath, folders));
 
     /// <summary>Starts a full test the user confirmed (design §5.3).</summary>
     public void StartTest(StartSpec spec) => Begin(CoordinatorState.Testing, new StartCommand(spec));
@@ -188,6 +196,7 @@ public sealed class Coordinator : IDisposable
         }
         if (operation == CoordinatorState.ReadingFiles)
             Files = null;
+        TestFilesDeleted = false;
         (Progress, Replug) = (null, null);
         if (worker is null)
         {
@@ -263,6 +272,10 @@ public sealed class Coordinator : IDisposable
                 break;
             case FilesMessage files:
                 Files = files.Result;
+                End();
+                break;
+            case TestFilesDeletedMessage:
+                TestFilesDeleted = true;
                 End();
                 break;
             case ResultMessage result:

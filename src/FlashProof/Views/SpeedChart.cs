@@ -23,11 +23,10 @@ public sealed class SpeedChart : Control
     /// <summary>The x axis' length in bytes: what the test planned to write.</summary>
     public static readonly StyledProperty<long> TotalBytesProperty = AvaloniaProperty.Register<SpeedChart, long>(nameof(TotalBytes));
 
-    // The reference palette's first two categorical slots, stepped for each theme; validated as a pair in both.
-    static readonly Color WriteLight = Color.Parse("#2a78d6"), WriteDark = Color.Parse("#3987e5");
-    static readonly Color ReadLight = Color.Parse("#eb6834"), ReadDark = Color.Parse("#d95926");
-    static readonly Color InkLight = Color.Parse("#52514e"), InkDark = Color.Parse("#c3c2b7");
-    static readonly Color GridLight = Color.Parse("#e0dfdb"), GridDark = Color.Parse("#3a3a38");
+    // The reference palette's first two categorical slots, in steps validated as a pair on each theme's page color.
+    static readonly Color WriteLight = Color.Parse("#2a78d6"), WriteDark = Color.Parse("#3987e5"), Read = Color.Parse("#d95926");
+    static readonly Color InkLight = Color.Parse("#5d5d5d"), InkDark = Color.Parse("#c5c5c5");
+    static readonly Color GridLight = Color.Parse("#dadada"), GridDark = Color.Parse("#3a3a3a");
 
     const double Left = 64, Right = 12, Top = 30, Bottom = 26, FontSize = 12;
 
@@ -127,13 +126,12 @@ public sealed class SpeedChart : Control
         }
 
         var writeColor = Dark ? WriteDark : WriteLight;
-        var readColor = Dark ? ReadDark : ReadLight;
         Series(WriteSlices, writeColor);
-        Series(ReadSlices, readColor);
+        Series(ReadSlices, Read);
 
         // The legend, always there for the two series; the text stays in ink, the swatch carries the color.
         double x = plot.Left;
-        foreach (var (name, color) in new[] { (Text.ChartWrite, writeColor), (Text.ChartRead, readColor) })
+        foreach (var (name, color) in new[] { (Text.ChartWrite, writeColor), (Text.ChartRead, Read) })
         {
             context.DrawRectangle(new SolidColorBrush(color), null, new Rect(x, 8, 14, 4), 2, 2);
             var label = Label(name, ink);

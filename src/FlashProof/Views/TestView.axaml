@@ -10,8 +10,8 @@
       <TextBlock Classes="h1" Text="{Binding Title}" />
 
       <StackPanel Spacing="8" IsVisible="{Binding IsRunning}">
-        <TextBlock Classes="h2" Text="{Binding PhaseText}" />
-        <ProgressBar Minimum="0" Maximum="1" Value="{Binding Fraction}" Height="10" />
+        <TextBlock Classes="h2" Classes.spoken="{Binding IsReadingBack}" Text="{Binding PhaseText}" />
+        <ProgressBar AutomationProperties.Name="{Binding PhaseText}" Minimum="0" Maximum="100" Value="{Binding Percent}" Height="10" />
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Text="{Binding DoneText}" />
           <TextBlock Grid.Column="1" Text="{Binding SpeedText}" />
@@ -22,7 +22,9 @@
       <!-- Unplug and replug before verifying (design §6.2 step 7) -->
       <Border Classes="notice" IsVisible="{Binding IsReplugging}">
         <StackPanel Spacing="10">
-          <TextBlock Text="{Binding ReplugText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <!-- The same line twice, one at a time, so a screen reader also says an answer that comes again (ReplugLine2) -->
+          <TextBlock Classes="spoken" Text="{Binding ReplugText}" IsVisible="{Binding !ReplugLine2}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Classes="spoken" Text="{Binding ReplugText}" IsVisible="{Binding ReplugLine2}" FontWeight="SemiBold" TextWrapping="Wrap" />
           <Button Classes="accent" Content="{x:Static app:Text.EjectNow}" Command="{Binding EjectCommand}" IsVisible="{Binding CanEject}" />
         </StackPanel>
       </Border>
@@ -33,7 +35,7 @@
       </Border>
       <Border Classes="notice" IsVisible="{Binding IsNotResponding}">
         <StackPanel Spacing="10">
-          <TextBlock FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.NotResponding}" /></TextBlock>
+          <TextBlock Classes="spoken" FontWeight="SemiBold"><Run Text="! " /><Run Text="{x:Static app:Text.NotResponding}" /></TextBlock>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button Content="{x:Static app:Text.KeepWaiting}" Command="{Binding KeepWaitingCommand}" />
             <Button Content="{x:Static app:Text.Stop}" Command="{Binding StopNowCommand}" />
@@ -42,7 +44,7 @@
       </Border>
       <Border Classes="notice" IsVisible="{Binding ConfirmingStop}">
         <StackPanel Spacing="10">
-          <TextBlock Text="{Binding StopQuestion}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Classes="spoken" Text="{Binding StopQuestion}" FontWeight="SemiBold" TextWrapping="Wrap" />
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button Content="{x:Static app:Text.StopNo}" Command="{Binding StopNoCommand}" />
             <Button Content="{Binding StopYesText}" Command="{Binding StopYesCommand}" />
@@ -51,10 +53,10 @@
       </Border>
       <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsStopping}">
         <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
-        <TextBlock Text="{x:Static app:Text.Stopping}" />
+        <TextBlock Classes="spoken" Text="{x:Static app:Text.Stopping}" />
       </StackPanel>
       <Border Classes="notice" IsVisible="{Binding IsStuck}">
-        <TextBlock Classes="bad" Text="{Binding StuckText, StringFormat='! {0}'}" FontWeight="SemiBold" />
+        <TextBlock Classes="bad spoken" Text="{Binding StuckText, StringFormat='! {0}'}" FontWeight="SemiBold" />
       </Border>
       <Button Content="{x:Static app:Text.Stop}" Command="{Binding StopCommand}" IsVisible="{Binding CanStop}" />
 
@@ -62,7 +64,7 @@
                         WriteSlices="{Binding WriteSlices}" ReadSlices="{Binding ReadSlices}" TotalBytes="{Binding ChartBytes}" />
 
       <StackPanel Spacing="10" IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-        <TextBlock Classes="bad" Text="{Binding Error}" />
+        <TextBlock Classes="bad spoken" Text="{Binding Error}" />
         <Button Content="{x:Static app:Text.BackToDrives}" Command="{Binding BackCommand}" />
       </StackPanel>
     </StackPanel>
