@@ -101,22 +101,24 @@ public class JournalTests
     static FileStream OpenElsewhere(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     [Fact]
-    public async Task A_save_waits_for_a_program_that_has_the_journal_open()
+    public void A_save_waits_for_a_program_that_has_the_journal_open()
     {
         using var host = new HostFolder();
         var journal = Sample();
         journal.Status = JournalStatus.Running;
         JournalStore.Save(host.JournalPath, journal);
         var reader = OpenElsewhere(host.JournalPath);
-        var closed = Task.Run(async () =>
+        // On a thread of its own: on a busy computer, one from the pool can come later than the 3 s a save waits.
+        var other = new Thread(() =>
         {
-            await Task.Delay(300);
+            Thread.Sleep(300);
             reader.Dispose();
         });
+        other.Start();
 
         journal.Status = JournalStatus.Finished;
         JournalStore.Save(host.JournalPath, journal);
-        await closed;
+        other.Join();
 
         Assert.Equal(JournalStatus.Finished, JournalStore.Load(host.JournalPath).Status);
     }
